@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WinBest/WinBest.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WinBest.Checks/WinBest.Checks.csproj" />
+  </Folder>
+</Solution>
