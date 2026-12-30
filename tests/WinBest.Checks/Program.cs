@@ -61,6 +61,7 @@ static bool Throws(Action task)
 if (args.Contains("--session") || args.Contains("--screens") || args.Contains("--measure")) { Preview.Run(args); return; }
 var dir = Directory.CreateTempSubdirectory("WinBest-");
 OptimizationChecks.Run(dir.FullName, Check);
+SharedProfileChecks.Run(dir.FullName, Check);
 var path = Path.Combine(dir.FullName, "backup.json");
 var watch = new GameWatch();
 var now = DateTimeOffset.UtcNow;
@@ -137,6 +138,43 @@ File.WriteAllText(path, """{"Disabled":["client"],"Completed":true}""");
 fake.State["client"] = false;
 powerProfile.Restore();
 Check(fake.State["client"] && !powerProfile.Exists, "0.1 journal recovery");
+// One-time settings must survive the independent game session and app restart.
+var persistentPath = Path.Combine(dir.FullName, "baseline.json");
+var persistent = new Profile(fake, persistentPath, ac, allowPriorities: false);
+fake.State["menu"] = false;
+fake.State["client"] = fake.State["window"] = true;
+ac.Value = PowerMode.Economy;
+persistent.Apply(persistent.Plan(["window", "menu"], true));
+Check(persistent.Load().Disabled.SequenceEqual(["window"]) && persistent.Load().Completed,
+    "One-time snapshot includes only changes");
+Check(Throws(() => persistent.Apply(persistent.Plan(["client"], false))) &&
+    Throws(() => persistent.Lower(new BackgroundWindow(987, 321, "never.exe"))), "Reject overwrites and persistent process changes");
+powerProfile.Apply(powerProfile.Plan(["window", "client", "menu"], true));
+Check(powerProfile.Load().PreviousAC == null && powerProfile.Load().Disabled.SequenceEqual(["client"]),
+    "Session snapshots only incremental changes");
+powerProfile.Restore();
+Check(fake.State["client"] && !fake.State["window"] && !fake.State["menu"] &&
+    ac.Value == PowerMode.Performance && persistent.Exists, "Session restore preserves baseline");
+fake.FailOn = "window";
+Check(Throws(persistent.Restore) && persistent.Exists && !persistent.Load().Completed, "Keep one-time snapshot on failed restore");
+fake.FailOn = null;
+new Profile(fake, persistentPath, ac, allowPriorities: false).Restore();
+Check(fake.State["window"] && !fake.State["menu"] && ac.Value == PowerMode.Economy && !persistent.Exists,
+    "Restore one-time settings after restart without enabling previously disabled effects");
+fake.FailOff = "client";
+Check(Throws(() => persistent.Apply(persistent.Plan(["window", "client"], true))) &&
+    fake.State["window"] && !persistent.Exists, "One-time failure rolls back only the attempted changes");
+fake.FailOff = null;
+var standalonePower = new Profile(fake, path, ac, allowPriorities: false, powerOnly: true);
+var allAnimations = persistent.Plan(ids, false);
+persistent.Apply(allAnimations);
+Check(ac.Value == PowerMode.Economy && fake.State.Values.All(on => !on), "One button disables available animations without changing power");
+standalonePower.Apply(standalonePower.Plan([], true));
+persistent.Restore();
+Check(!fake.State["menu"] && fake.State["window"] && ac.Value == PowerMode.Performance && standalonePower.Exists,
+    "Animation undo leaves independent AC change in place");
+standalonePower.Restore();
+Check(ac.Value == PowerMode.Economy && !standalonePower.Exists && !fake.State["menu"], "Independent AC rollback");
 var capture = await Capture.Run("test", true, 2, null, CancellationToken.None);
 var leaders = Capture.Leaders([new("Cyberpunk2077", -1, 0, 75, 0, false), new("browser", -2, 0, 2.5, 0, false),
     new("Browser", -3, 0, 1, 0, false), new("unavailable", -4, 0, null, 0, false)], @"A:\Cyberpunk2077.exe");
@@ -182,6 +220,3 @@ class TestPower : IPowerMode
         Value = mode;
     }
 }
-
-
-

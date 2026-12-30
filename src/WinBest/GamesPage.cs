@@ -13,47 +13,71 @@ public partial class MainWindow
     static string GameName(string path) => Cyberpunk.IsGame(path) ? "Cyberpunk 2077" : Path.GetFileNameWithoutExtension(path);
     void ShowGame(string? path)
     {
+        if (path != null && prefs.Games.Contains(path) && prefs.SelectedGame != path)
+        {
+            prefs.SelectedGame = path;
+            Save();
+        }
+        if (path != null && captureCancellation == null)
+        {
+            diagnosticGame = path;
+            diagnosticSelectionMade = true;
+        }
         editingGame = path;
         Navigate(2);
         Scroll.ScrollToTop();
     }
     void AddGame(string path)
     {
-        if (!Editable || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+        if (!Editable || !File.Exists(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
             prefs.Games.Contains(path, StringComparer.OrdinalIgnoreCase) ||
             string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) return;
         prefs.Games.Add(path);
-        foreach (var settings in prefs.Profiles.Values) settings.BackgroundApps.RemoveAll(app => !BackgroundPolicy.Allowed(app, prefs.Games));
-        if (Cyberpunk.IsGame(path)) prefs.Profiles[path] = new() { Smooth = true };
+        prefs.FilterBackgroundApps();
     }
 
-    string ApprovalText()
+    CheckBox AutoControl()
     {
-        var entries = prefs.Watched().Select(path =>
+        detectedCyberpunk ??= Cyberpunk.Detect();
+        var paths = prefs.Watched();
+        string? offer = prefs.Games.Count == 0 && prefs.Common.Enabled ? detectedCyberpunk : null;
+        var auto = Toggle("Автоматический режим", prefs.Auto, on =>
         {
-            var profile = prefs.For(path);
-            var changes = profile.Effects.Select(id => WinBest.Effect.Find(id).Title).ToList();
-            if (profile.BoostAC) changes.Add("Максимальная производительность от сети");
-            if (profile.Diagnose) changes.Add("Записать нагрузку до 10 минут");
-            changes.AddRange(Candidates(path).Select(app => "Снизить приоритет при нагрузке от 2% — " + app));
-            return GameName(path) + " — " + string.Join(", ", changes);
+            if (on)
+            {
+                var proposed = offer == null ? paths : [offer];
+                var groups = proposed.GroupBy(path =>
+                {
+                    var item = prefs.For(path);
+                    var changes = item.Effects.Select(id => WinBest.Effect.Find(id).Title).ToList();
+                    if (item.BoostAC) changes.Add("Максимальная производительность от сети");
+                    if (item.Diagnose) changes.Add("Записать нагрузку до 10 минут");
+                    changes.AddRange(item.BackgroundApps.Where(app => BackgroundPolicy.Allowed(app, prefs.Games.Concat(proposed)))
+                        .Select(app => "Снизить приоритет при нагрузке от 2% — " + app));
+                    return string.Join(", ", changes);
+                });
+                var text = string.Join("\n\n", groups.Select(g => string.Join("\n", g) + "\n→  " + g.Key));
+                if (!Confirm((offer != null ? "Добавить найденный Cyberpunk 2077 и включить автоматический режим?\n\n" : "") +
+                    "WinBest применит эти действия при запуске игр без повторного запроса. Эффекты отключатся на время сессии.\n\n" +
+                    text + "\n\nПрофиль первой игры действует до выхода из последней. Разрешить?", "Автоматический режим"))
+                { Navigate(page); return; }
+                if (offer != null) AddGame(offer);
+                if (!prefs.CanWatch()) { Navigate(page); return; }
+            }
+            suspended = false;
+            prefs.Auto = on;
+            Save(); ConfigureWatch(); Navigate(page);
         });
-        return "При обнаружении игры WinBest применит эти действия без повторного запроса. Для эффектов — отключение на время сессии.\n\n"
-            + string.Join("\n\n", entries.Distinct()) + "\n\nПрофиль первой обнаруженной игры действует до выхода из последней. Разрешить?";
+        auto.IsEnabled = !active && !Pending && !recoveryNeeded && (prefs.Auto || paths.Length > 0 || offer != null);
+        return auto;
     }
+
     void GamesPage()
     {
         if (editingGame is string game && prefs.Games.Contains(game)) { GameDetails(game); return; }
         NvidiaRestore();
-        Add(Note("Выберите .exe самой игры. Можно включить её профиль вручную или оставить WinBest свёрнутым для автоматического запуска."));
-        var auto = Toggle("Автоматический режим", prefs.Auto, on =>
-        {
-            suspended = false;
-            prefs.Auto = on && Confirm(ApprovalText(), "Автоматический профиль");
-            Save(); ConfigureWatch(); Navigate(2);
-        });
-        auto.IsEnabled = !active && !Pending && (prefs.Auto || prefs.Watched().Length > 0);
-        Add(Card(Row("Автоматический режим", "Проверка раз в 4 с. Профиль первой игры сохраняется до выхода из последней и ещё 12 с после обнаружения выхода.", auto, "\uE895")));
+        Add(Note("Добавьте файлы запуска игр сразу списком. Все новые игры получат общий профиль. Отдельно меняйте только исключения."));
+        Add(Card(Row("Автоматический режим", "Проверка раз в 4 с. Профиль первой игры действует до выхода из последней и ещё 12 с после обнаружения выхода.", AutoControl(), "\uE895")));
         if (active) Add(Card(Row("Профиль активен", watch.OwnsSession ? "Ручная остановка отключит автоматику." : "Ручная сессия.", SessionButton())));
         else if (prefs.Auto) Add(Note("Для редактирования выключите автоматический режим."));
         else if (prefs.Games.Count > 0 && prefs.Watched().Length == 0) Add(Note("Для запуска выберите диагностику, питание, эффекты или фоновые приложения хотя бы в одном профиле."));
@@ -61,7 +85,7 @@ public partial class MainWindow
         detectedCyberpunk ??= Cyberpunk.Detect();
         if (detectedCyberpunk is string found && !prefs.Games.Contains(found, StringComparer.OrdinalIgnoreCase))
         {
-            var add = Btn("Добавить профиль", () => { AddGame(found); Save(); ShowGame(found); }, true);
+            var add = Btn("Добавить игру", () => { AddGame(found); Save(); Navigate(2); }, true);
             add.IsEnabled = Editable;
             Add(Card(Row("Cyberpunk 2077   ·   Найдено в Steam", found, add, "\uE7FC")));
         }
@@ -77,15 +101,25 @@ public partial class MainWindow
         foreach (var path in prefs.Games)
         {
             var info = prefs.For(path);
-            var open = Btn("Профиль", () => ShowGame(path));
+            var open = Btn("Исключения", () => ShowGame(path));
             var remove = Btn("Убрать", () =>
             {
                 if (!Confirm("Убрать из списка и удалить настройки WinBest для " + path + "? Файлы игры сохранятся.", "Удаление профиля")) return;
-                prefs.Games.Remove(path); prefs.Profiles.Remove(path); Save(); Navigate(2);
+                prefs.Games.Remove(path); prefs.Profiles.Remove(path);
+                if (prefs.SelectedGame == path) prefs.SelectedGame = null;
+                Save(); Navigate(2);
             });
             remove.IsEnabled = Editable;
-            Add(Card(Row(GameName(path), path + "\n" + (prefs.Profiles.ContainsKey(path) ? info.Goal : "Общий профиль") +
-                $"   ·   Эффекты {info.Effects.Count}" + (info.BoostAC ? "   ·   Питание от сети" : ""), Horizontal(open, remove), "\uE7FC")));
+            var home = Btn("На главную", () =>
+            {
+                prefs.SelectedGame = path;
+                Save();
+                if (captureCancellation == null) { diagnosticGame = path; diagnosticSelectionMade = true; }
+                Navigate(0);
+            });
+            home.IsEnabled = !active;
+            Add(Card(Row(GameName(path), path + "\n" + (prefs.Profiles.ContainsKey(path) ? "Есть исключения" : "Общий профиль") +
+                $"   ·   Эффекты {info.Effects.Count}" + (info.BoostAC ? "   ·   Питание от сети" : ""), Horizontal(home, open, remove), "\uE7FC")));
         }
         Add(Note("Если Windows запрещает чтение пути процесса, используйте ручной режим. Программа не добавляет себя в автозагрузку."));
     }
@@ -93,27 +127,23 @@ public partial class MainWindow
     void GameDetails(string game)
     {
         var item = prefs.For(game);
-        void Commit()
-        {
-            prefs.Profiles[game] = item;
-            Save(); Navigate(2);
-        }
-        Section(GameName(game), "←   Все игры", () => ShowGame(null));
+        Section(GameName(game), "На главный экран  →", () => Navigate(0));
         var start = Btn("Включить профиль", () => Start(false, game), true);
-        start.IsEnabled = !active && !Pending && item.Enabled;
+        start.IsEnabled = !recoveryNeeded && !active && !Pending && item.Enabled;
         Add(Card(Row("Вручную", game, active ? SessionButton() : start, "\uE7FC")));
         if (!Editable) Add(Note("Чтобы редактировать профиль, остановите сессию, восстановите снимок и отключите автоматику."));
-        void Switch(string title, string detail, bool current, Action<bool> set)
+        if (prefs.Profiles.ContainsKey(game))
         {
-            var toggle = Toggle(title, current, on => { set(on); Commit(); });
-            toggle.IsEnabled = Editable;
-            Add(Card(Row(title, detail, toggle), 13));
+            var reset = Btn("Вернуть общий профиль", () =>
+            {
+                if (!Confirm("Удалить все исключения для " + GameName(game) + "? Настройки NVIDIA сохранятся.", "Вернуть общий профиль?")) return;
+                prefs.Profiles.Remove(game); Save(); Navigate(2);
+            });
+            reset.IsEnabled = Editable;
+            Add(Card(Row("Свои настройки", "Переопределённые параметры отмечены ниже. Остальные наследуются.", reset)));
         }
-        Switch("Цель — " + item.Goal, "Включите для анализа просадок. Выключите для оценки среднего FPS. Выбор меняет рекомендации.", item.Smooth, v => item.Smooth = v);
-        string current;
-        try { current = PowerMode.Describe(new PowerMode().Read()); }
-        catch { current = "недоступно"; }
-        Switch("Максимальная производительность от сети", $"Настройка Windows — {current}. Возможен рост нагрева и шума. При старте от батареи пропускается.", item.BoostAC, v => item.BoostAC = v);
+        else Add(Note("Действует общий профиль. Измените только те параметры, которые нужны этой игре."));
+        ProfileRules(game, item);
         if (Cyberpunk.IsGame(game))
         {
             if (Editable && !item.Enabled) Add(Note("Для первого сравнения пройдите тест без изменений. Затем включите только питание от сети и нажмите «Включить профиль». Графику оставьте прежней."));
@@ -121,25 +151,8 @@ public partial class MainWindow
             try { Add(Card(Row("Cyberpunk 2077", string.Join("\n", Cyberpunk.Describe()), Settings("display-advancedgraphics", "GPU  ↗")))); }
             catch (Exception ex) { Add(Note("Настройки игры не удалось прочитать. " + ex.Message)); }
         }
-        Switch("Диагностика при включении профиля", "До 10 минут, пока действует профиль. В Cyberpunk запись завершится после первого встроенного теста. Отчёт заменит предыдущий.", item.Diagnose, v => item.Diagnose = v);
         Add(Card(Row("Записать нагрузку", "Запустите запись перед прохождением одинаковой сцены.", Btn("Диагностика  →", () => { if (captureCancellation == null) diagnosticGame = game; Navigate(7); }))));
         NvidiaPanel(game);
-        BackgroundPanel(game, item, Commit);
-        Section("Отключать во время игры", Editable && prefs.Profiles.ContainsKey(game) ? "Вернуться к общему профилю" : null,
-            () => { prefs.Profiles.Remove(game); Save(); Navigate(2); });
-        var rows = new StackPanel();
-        foreach (var effect in WinBest.Effect.All)
-        {
-            var toggle = Toggle(effect.Title, item.Effects.Contains(effect.Id), on =>
-            {
-                if (on) item.Effects.Add(effect.Id); else item.Effects.Remove(effect.Id);
-                Commit();
-            });
-            toggle.IsEnabled = Editable;
-            var row = Row(effect.Title, "", toggle);
-            row.Margin = new Thickness(0, 6, 0, 6); rows.Children.Add(row);
-        }
-        Add(Card(rows));
+        ProfileExtras(game, item);
     }
 }
-

@@ -24,7 +24,7 @@ static class Preview
             if (args.Contains("--session"))
             {
                 prefs.Auto = true; prefs.Games = [Environment.ProcessPath!];
-                prefs.Profiles[Environment.ProcessPath!] = new() { Effects = ["window"], BoostAC = true, Diagnose = true };
+                prefs.Common = new() { Effects = ["window"], BoostAC = true, Diagnose = true };
             }
             var fake = new MockEffects();
             var power = new TestPower { PluggedIn = true };
@@ -71,21 +71,41 @@ static class Preview
                 else
                 {
                     Directory.CreateDirectory("artifacts");
-                    for (int i = 0; i < 11; i++)
+                    for (int i = 0; i < 16; i++)
                     {
                         if (i == 8)
                         {
                             var game = Cyberpunk.Detect() ?? Path.Combine(dir.FullName, "Cyberpunk2077.exe");
                             prefs.Games.Add(game);
-                            prefs.Profiles[game] = new GameProfile { Smooth = true };
+                            var profile = prefs.For(game);
+                            profile.Smooth = true;
+                            prefs.SetException(game, profile, nameof(profile.Smooth));
                             window.editingGame = game;
                         }
                         if (i == 9) { window.Navigate(7); await window.Record(3); }
                         if (i == 10 && window.editingGame is string current)
                             window.driverView = (current, new DriverProfile("Cyberpunk 2077",2,new(5,false),new(0,false)));
-                        window.Navigate(i is 8 or 10 ? 2 : i == 9 ? 7 : i);
+                        if (i == 12)
+                        {
+                            var csv = Path.Combine(dir.FullName, "frames.csv");
+                            File.WriteAllLines(csv, new[] { "Frame time (ms)" }.Concat(Enumerable.Range(0, 3000)
+                                .Select(n => n is 440 or 951 or 1540 or 2640 ? "72" : (16 + n % 5).ToString())));
+                            window.linkedRun = Benchmark.Read(csv);
+                            File.Delete(csv);
+                        }
+                        if (i == 13) { window.Width = 860; window.Height = 540; }
+                        if (i == 15)
+                        {
+                            window.Width = 1280;
+                            window.Height = 820;
+                            var oneTime = new Profile(fake, Path.Combine(dir.FullName, "baseline.json"), power, allowPriorities: false);
+                            oneTime.Apply(oneTime.Plan(Effect.All.Select(e => e.Id), false));
+                        }
+                        window.Navigate(i switch { 8 or 10 => 2, 9 => 7, 11 or 14 or 15 => 8, 12 or 13 => 0, _ => i });
                         if (i == 10) window.Scroll.ScrollToVerticalOffset(660);
                         await Task.Delay(i is 0 or 3 ? 2300 : 220);
+                        if (window.Page.Children.OfType<System.Windows.Controls.TextBlock>().Any(label => label.Text.StartsWith("Не удалось открыть раздел")))
+                            throw new Exception($"Page {i} did not render");
                         var image = new RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
                         image.Render(window);
                         var file = new PngBitmapEncoder();
@@ -95,6 +115,12 @@ static class Preview
                     }
                 }
                 window.Close();
+                if (File.Exists(Path.Combine(dir.FullName, "baseline.json")))
+                {
+                    if (fake.State.Values.Any(on => on)) throw new Exception("Baseline reverted on close");
+                    new Profile(fake, Path.Combine(dir.FullName, "baseline.json"), power, allowPriorities: false).Restore();
+                    Console.WriteLine("OK  Closing the window preserves one-time settings");
+                }
                 dir.Delete();
             };
             app.Run(window);
@@ -103,6 +129,3 @@ static class Preview
         thread.Start(); thread.Join();
     }
 }
-
-
-

@@ -15,7 +15,7 @@ public partial class MainWindow
     readonly HashSet<BackgroundWindow> adjusted = [];
     int backgroundGeneration;
 
-    string[] Candidates(string? game) => game == null ? [] : prefs.For(game).BackgroundApps
+    string[] Candidates(string? game) => prefs.For(game).BackgroundApps
         .Where(p => BackgroundPolicy.Allowed(p, prefs.Games)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     void WatchBackground()
@@ -58,24 +58,24 @@ public partial class MainWindow
                 }
             previousLoad = next.Where(x => x.Target.Pid != foreground).ToList();
             measuredAt = time;
-            if (adjusted.Count != count && page == 2 && editingGame == playing) Navigate(2);
+            if (adjusted.Count != count && (page == 1 || page == 2 && editingGame == playing)) Navigate(page);
         }
         catch (Exception ex)
         {
             if (version != backgroundGeneration || closed) return;
             backgroundProblem = ex.Message;
             backgroundTimer.Stop();
-            if (page == 2) Navigate(2);
+            if (page is 1 or 2) Navigate(page);
         }
         finally { samplingWindows = false; }
     }
 
-    void BackgroundPanel(string game, GameProfile item, Action commit)
+    void BackgroundPanel(string? game, GameProfile item, Action commit)
     {
-        Section("Фоновые приложения", Editable ? "+   Выбрать .exe" : null, () =>
+        Section(item.Overrides?.Contains(nameof(item.BackgroundApps)) == true ? "Фоновые приложения   ·   Свой список" : "Фоновые приложения", Editable ? "+   Выбрать .exe" : null, () =>
         {
             var dialog = new OpenFileDialog { Filter = "Приложение (*.exe)|*.exe", Title = "Что можно временно замедлить?" };
-            if (dialog.ShowDialog(this) != true) return;
+            if (dialog.ShowDialog(this) != true || !Editable) return;
             if (!BackgroundPolicy.Allowed(dialog.FileName, prefs.Games))
                 throw new InvalidOperationException("Системные компоненты, известные службы, игровые клиенты и добавленные игры исключены.");
             if (!item.BackgroundApps.Contains(dialog.FileName, StringComparer.OrdinalIgnoreCase))
@@ -95,4 +95,3 @@ public partial class MainWindow
         }
     }
 }
-

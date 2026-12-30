@@ -76,7 +76,18 @@ public record Benchmark(string Game, int Count, int Skipped, double Seconds, dou
             var frames = item.Frames;
             int n = frames.Count;
             if (n < 100) continue;
-            var trace = frames.Chunk((n + 119) / 120).Select(chunk => chunk.Max()).ToArray();
+            // Chart x coordinates are elapsed time, not the ordinal number of a frame.
+            double total = frames.Sum(), elapsed = 0;
+            var trace = new double[Math.Min(n, 360)];
+            int previous = 0;
+            foreach (double frame in frames)
+            {
+                elapsed += frame;
+                int bin = (int)Math.Round(elapsed / total * (trace.Length - 1));
+                for (; previous < bin; previous++) trace[previous] = frame;
+                previous = bin + 1;
+                trace[bin] = Math.Max(trace[bin], frame);
+            }
             var sorted = frames.ToArray();
             Array.Sort(sorted);
             double median = sorted[n / 2];
@@ -86,7 +97,7 @@ public record Benchmark(string Game, int Count, int Skipped, double Seconds, dou
             double LowFps(int divisor) => 1000 / frames.TakeLast((n + divisor - 1) / divisor).Average();
             string stream = native ? Path.GetFileName(Path.GetDirectoryName(path)) ?? "Cyberpunk 2077" :
                 string.Join("  ·  ", new[] { key.Pid.Length > 0 ? "PID " + key.Pid : "", key.Chain }.Where(t => t.Length > 0));
-            result.Add(new(key.App, n, item.Skipped + malformed, frames.Sum() / 1000, 1000 / frames.Average(),
+            result.Add(new(key.App, n, item.Skipped + malformed, total / 1000, 1000 * n / total,
                 LowFps(100), frames[(int)Math.Ceiling(n * .99) - 1], frames.Count(f => f > 50), trace,
                 n >= 10000 ? LowFps(1000) : null, frames.Count(f => f > 1000d / 30), stream, path,
                 native ? "Cyberpunk" : "PresentMon", item.GpuCount > 0 ? item.Busy / item.GpuCount : null)

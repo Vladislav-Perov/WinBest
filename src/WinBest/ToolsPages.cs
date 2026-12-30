@@ -13,6 +13,7 @@ public partial class MainWindow
     bool tenSeconds;
     void TasksPage()
     {
+        StatusMetrics();
         Add(Note("Средняя нагрузка за выбранный интервал. Память — рабочий набор процесса. Закрыть можно только окно приложения. Сохраните свою работу заранее."));
         var find = new TextBox { Text = search, Background = BrushOf("Panel"), BorderBrush = BrushOf("Line"), Padding = new Thickness(10,8,10,8),
             Foreground = BrushOf("Text"), CaretBrush = BrushOf("Text"), Width = 170, VerticalContentAlignment = VerticalAlignment.Center,
@@ -75,17 +76,18 @@ public partial class MainWindow
     {
         Add(Note("Проверьте, чем вы действительно пользуетесь. Удаление выполняется средствами Windows и не входит в откат профиля. Сначала сохраните локальные данные."));
         Add(Card(Row("Установленные приложения", "Полный список программ, включая классические приложения.", Settings("appsfeatures"), "\uE71D")));
-        Section("Найдено в текущей учётной записи", "Обновить  ↻", () => Navigate(4));
+        Section("Что можно убрать, если не используете", "Обновить  ↻", () => Navigate(4));
+        Add(Note("Список основан на установленных пакетах. Частота использования не отслеживается. Удаление само по себе не гарантирует прироста FPS."));
         var packages = Package.Installed().ToArray();
         if (packages.Length == 0) Add(Note("В выборочном списке нет совпадений. Проверьте полный список в Windows."));
-        foreach (var p in packages) Add(Card(Row(p.Name, p.Purpose, Settings("appsfeatures-app?" + p.Family, "Управление  ↗")), 13));
+        foreach (var p in packages) Add(Card(Row(p.Name + "   ·   " + p.Purpose, p.Advice, Settings("appsfeatures-app?" + p.Family, "Управление  ↗")), 13));
         Section("Автозагрузка");
         Add(Card(Row("Управление запуском", "Проверить, какие программы запускаются при входе.", Settings("startupapps"), "\uE7E8")));
         Add(Note("Ниже — записи Run и ярлыки из папок автозагрузки. Список может содержать отключённые элементы. Статус проверяйте в Windows."));
         var rows = new StackPanel();
         foreach (var item in PcMonitor.Startup())
         {
-            var row = Row(item.Name, "", LabelText(item.Source, 13, "Sub"));
+            var row = Row(item.Name, PcReview.Suggestion(item.Name) ?? "", LabelText(item.Source, 13, "Sub"));
             row.Margin = new Thickness(0, 6, 0, 6); rows.Children.Add(row);
         }
         Add(Card(rows));
@@ -103,9 +105,9 @@ public partial class MainWindow
             ("Частота экрана", "Проверьте выбранную частоту обновления монитора.", "display-advanced", "\uE7F4"),
             ("Визуальные эффекты", "Дополнительные параметры анимации и прозрачности.", "easeofaccess-visualeffects", "\uE790")
         }) Add(Card(Row(title, detail, Settings(uri), icon)));
+        Section("Устройство");
+        Add(Note($"WinBest 0.5   ·   Windows {Environment.OSVersion.Version.Build}   ·   {string.Join("  /  ", PcMonitor.Graphics())}"));
         Section("Безопасность");
         Add(Note("Чтобы оценить нагрузку Microsoft Defender, найдите MsMpEng в разделе «Процессы». Единичный пик во время сканирования не показывает постоянную нагрузку. WinBest не меняет защиту и исключения."));
     }
 }
-
-

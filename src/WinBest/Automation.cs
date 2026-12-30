@@ -1,6 +1,6 @@
-
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 using Microsoft.Win32.SafeHandles;
 
 namespace WinBest;
@@ -12,17 +12,75 @@ public sealed class GameProfile
     public bool Smooth { get; set; }
     public List<string> BackgroundApps { get; set; } = [];
     public bool Diagnose { get; set; }
-    public bool Enabled => BoostAC || Effects.Count != 0 || BackgroundApps.Count > 0 || Diagnose;
-    public string Goal => Smooth ? "Ровное время кадра" : "Максимум FPS";
+    // Missing in 0.4 files: a saved profile then represented a complete, explicitly chosen set.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Overrides { get; set; }
+    [JsonIgnore] public bool Enabled => BoostAC || Effects.Count != 0 || BackgroundApps.Count > 0 || Diagnose;
+    [JsonIgnore] public string Goal => Smooth ? "Ровное время кадра" : "Максимум FPS";
 }
 
 public sealed class Preferences
 {
     public Dictionary<string, GameProfile> Profiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public GameProfile For(string game) => Profiles.TryGetValue(game, out var item) ? item : new() { Effects = [.. Effects] };
-    public string[] Watched() => Games.Where(g => For(g).Enabled).ToArray();
+    public GameProfile Common { get; set; } = new() { Effects = Effect.All.Select(e => e.Id).ToList() };
+    // Read the original root-level list when loading versions up to 0.4.
+    [JsonPropertyName("Effects"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? LegacyEffects { get => null; set
+        {
+            if (Common == null || value == null) throw new InvalidDataException("Нет списка эффектов.");
+            Common.Effects = value;
+        } }
+    bool EnabledFor(string game) => Profiles.ContainsKey(game) ? For(game).Enabled : Common.Enabled;
+    public string[] Watched() => Games.Where(EnabledFor).ToArray();
+    public bool CanWatch() => Games.Any(EnabledFor);
     public List<string> Games { get; set; } = [];
-    public List<string> Effects { get; set; } = Effect.All.Select(e => e.Id).ToList();
+
+    static readonly string[] Fields = [nameof(GameProfile.BoostAC), nameof(GameProfile.Smooth),
+        nameof(GameProfile.Diagnose), nameof(GameProfile.BackgroundApps), .. Effect.All.Select(e => e.Id)];
+
+    // Resolve each switch at use time. Never leak mutable lists from the saved preferences to the editor.
+    public GameProfile For(string? game)
+    {
+        GameProfile? custom = null;
+        if (game != null) Profiles.TryGetValue(game, out custom);
+        bool Own(string field) => custom != null && (custom.Overrides == null || custom.Overrides.Contains(field));
+        GameProfile Source(string field) => Own(field) ? custom! : Common;
+        return new()
+        {
+            BoostAC = Source(nameof(GameProfile.BoostAC)).BoostAC,
+            Smooth = Source(nameof(GameProfile.Smooth)).Smooth,
+            Diagnose = Source(nameof(GameProfile.Diagnose)).Diagnose,
+            Effects = Effect.All.Where(e => Source(e.Id).Effects.Contains(e.Id)).Select(e => e.Id).ToList(),
+            BackgroundApps = [.. Source(nameof(GameProfile.BackgroundApps)).BackgroundApps],
+            Overrides = custom == null ? [] : custom.Overrides == null ? [.. Fields] : [.. custom.Overrides]
+        };
+    }
+
+    public void SetException(string game, GameProfile edited, string field)
+    {
+        if (!Games.Contains(game, StringComparer.OrdinalIgnoreCase) || !Fields.Contains(field) || edited.Overrides == null)
+            throw new InvalidOperationException("Сначала выберите игру и параметр.");
+        bool same = field switch
+        {
+            nameof(GameProfile.BoostAC) => edited.BoostAC == Common.BoostAC,
+            nameof(GameProfile.Smooth) => edited.Smooth == Common.Smooth,
+            nameof(GameProfile.Diagnose) => edited.Diagnose == Common.Diagnose,
+            nameof(GameProfile.BackgroundApps) => new HashSet<string>(edited.BackgroundApps, StringComparer.OrdinalIgnoreCase).SetEquals(Common.BackgroundApps),
+            _ => edited.Effects.Contains(field) == Common.Effects.Contains(field)
+        };
+        edited.Overrides.RemoveAll(id => id == field);
+        if (!same) edited.Overrides.Add(field);
+        if (edited.Overrides.Count == 0) Profiles.Remove(game);
+        else Profiles[game] = edited;
+    }
+
+    public void FilterBackgroundApps()
+    {
+        foreach (var item in Profiles.Values.Append(Common))
+            item.BackgroundApps.RemoveAll(path => !BackgroundPolicy.Allowed(path, Games));
+    }
+
+    public string? SelectedGame { get; set; }
     public bool Auto { get; set; }
     public static string FilePath => Path.Combine(Storage.Folder, "preferences.json");
     public static Preferences Load(string? file = null)
@@ -30,13 +88,14 @@ public sealed class Preferences
         file ??= FilePath;
         if (!File.Exists(file)) return new();
         var p = System.Text.Json.JsonSerializer.Deserialize<Preferences>(File.ReadAllText(file));
-        if (p?.Effects == null || p.Games == null || p.Effects.Any(id => !Effect.All.Any(e => e.Id == id))
+        if (p?.Common?.Effects == null || p.Common.BackgroundApps == null || p.Games == null || p.Common.Effects.Any(id => !Effect.All.Any(e => e.Id == id))
             || p.Profiles == null || p.Profiles.Any(pair => !p.Games.Contains(pair.Key, StringComparer.OrdinalIgnoreCase)
-                || pair.Value?.Effects == null || pair.Value.BackgroundApps == null || pair.Value.Effects.Any(id => !Effect.All.Any(e => e.Id == id)))
+                || pair.Value?.Effects == null || pair.Value.BackgroundApps == null || pair.Value.Overrides?.Any(id => !Fields.Contains(id)) == true
+                || pair.Value.Effects.Any(id => !Effect.All.Any(e => e.Id == id)))
             || p.Games.Any(g => !Path.IsPathFullyQualified(g) || !g.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Некорректные данные профиля.");
         p.Profiles = new(p.Profiles, StringComparer.OrdinalIgnoreCase);
-        foreach (var item in p.Profiles.Values) item.BackgroundApps.RemoveAll(path => !BackgroundPolicy.Allowed(path, p.Games));
+        p.FilterBackgroundApps();
         if (p.Watched().Length == 0) p.Auto = false;
         return p;
     }
@@ -112,4 +171,3 @@ public sealed class GameWatch
         return null;
     }
 }
-

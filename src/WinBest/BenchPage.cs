@@ -13,7 +13,7 @@ public partial class MainWindow
     {
         var diagnosis = FrameAnalysis.Explain(run, sensors);
         Add(Note(diagnosis.Summary + "\n" + diagnosis.Alignment));
-        foreach (var line in diagnosis.Details) Add(Note("•   " + line));
+        if (diagnosis.Details.Length != 0) Add(Card(FramePlot(run, diagnosis)));
     }
     bool importing;
     int targetSlot;

@@ -87,7 +87,7 @@ public static class Storage
 public record Snapshot(DateTimeOffset Created, string[] Disabled, bool Completed, Guid? PreviousAC = null,
     BackgroundWindow[]? Lowered = null);
 
-public sealed class Profile(IEffects effects, string path, IPowerMode? powerMode = null, IWindowPriorities? priorities = null)
+public sealed class Profile(IEffects effects, string path, IPowerMode? powerMode = null, IWindowPriorities? priorities = null, bool allowPriorities = true, bool powerOnly = false)
 {
     readonly IPowerMode power = powerMode ?? new PowerMode();
     readonly IWindowPriorities windows = priorities ?? new BackgroundPolicy();
@@ -98,7 +98,8 @@ public sealed class Profile(IEffects effects, string path, IPowerMode? powerMode
         var data = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(path));
         if (data?.Disabled is not { } ids || (ids.Length == 0 && data.PreviousAC == null && data.Lowered is not { Length: > 0 })
             || (data.PreviousAC is Guid mode && !PowerMode.CanRestore(mode)) || ids.Any(id => !Effect.All.Any(e => e.Id == id))
-            || ids.Distinct().Count() != ids.Length)
+            || (!allowPriorities && data.Lowered is { Length: > 0 }) || ids.Distinct().Count() != ids.Length
+            || (powerOnly && (ids.Length > 0 || data.PreviousAC == null)))
             throw new InvalidDataException("Снимок повреждён. Файл сохранён для проверки — " + path);
         return data;
     }
@@ -124,6 +125,7 @@ public sealed class Profile(IEffects effects, string path, IPowerMode? powerMode
         if (Exists) throw new InvalidOperationException("Сначала восстановите предыдущий снимок.");
         if (plan.Empty) return;
         var approved = plan.Effects;
+        if (powerOnly && approved.Length > 0) throw new InvalidOperationException("Этот снимок предназначен только для питания.");
         if (plan.PreviousAC is Guid mode && (!PowerMode.CanRestore(mode) || !power.PluggedIn || power.Read() != mode))
             throw new InvalidOperationException("Режим питания изменился. Повторите запуск.");
         var ids = approved.Select(e => e.Id).Distinct().ToArray();
@@ -154,6 +156,7 @@ public sealed class Profile(IEffects effects, string path, IPowerMode? powerMode
 
     public void Lower(BackgroundWindow target)
     {
+        if (!allowPriorities) throw new InvalidOperationException("Правила фона действуют только во время игры.");
         var exists = Exists;
         var original = exists ? Load() : new Snapshot(DateTimeOffset.Now, [], true);
         var changed = original.Lowered ?? [];
@@ -178,6 +181,8 @@ public sealed class Profile(IEffects effects, string path, IPowerMode? powerMode
         if (!Exists) return;
         List<string> errors = [];
         var snapshot = Load();
+        // Keep interrupted baseline restores visible after a crash or a failed write.
+        if (!allowPriorities && snapshot.Completed) Storage.Save(path, snapshot with { Completed = false });
         foreach (var target in snapshot.Lowered ?? [])
         {
             try { windows.Restore(target); }
@@ -210,4 +215,3 @@ public sealed class Profile(IEffects effects, string path, IPowerMode? powerMode
         File.Delete(path);
     }
 }
-

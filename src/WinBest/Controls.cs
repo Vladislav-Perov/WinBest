@@ -29,7 +29,7 @@ public partial class MainWindow
     Button Btn(string label, Action click, bool primary = false)
     {
         var button = new Button { Content = label, VerticalAlignment = VerticalAlignment.Center };
-        if (primary) button.Background = new SolidColorBrush(Color.FromRgb(184, 53, 82));
+        if (primary) { button.Background = BrushOf("Primary"); button.BorderBrush = BrushOf("Edge"); }
         button.Click += (_, _) => { try { click(); } catch (Exception ex) { Error(ex); } };
         return button;
     }
@@ -43,7 +43,7 @@ public partial class MainWindow
     Border Card(UIElement element, int pad = 17, int bottom = 10) => new()
     {
         Background = BrushOf("Panel"), BorderBrush = BrushOf("Line"), BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(13), Padding = new Thickness(pad), Margin = new Thickness(0, 0, 0, bottom), Child = element
+        CornerRadius = new CornerRadius(18), Padding = new Thickness(pad), Margin = new Thickness(0, 0, 0, bottom), Child = element
     };
     void Section(string title, string? action = null, Action? click = null)
     {
@@ -53,6 +53,7 @@ public partial class MainWindow
             var b = Btn(action, click);
             b.Foreground = BrushOf("Accent");
             b.Background = Brushes.Transparent;
+            b.BorderBrush = Brushes.Transparent;
             b.FontSize = 13;
             b.Padding = new Thickness(8, 4, 2, 4);
             DockPanel.SetDock(b, Dock.Right);
@@ -117,6 +118,8 @@ public sealed class Spark : FrameworkElement
 {
     double[] data = [];
     double limit;
+    double? marker;
+    public double? Marker { get => marker; set { marker = value; InvalidateVisual(); } }
     public Brush Ink { get; set; } = Brushes.White;
     public void Plot(IEnumerable<double> points, double max = 100)
     {
@@ -126,6 +129,7 @@ public sealed class Spark : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         if (data.Length < 2) return;
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
         Point P(int n) => new(ActualWidth * n / (data.Length - 1), 2 + (ActualHeight - 4) * (1 - Math.Clamp(data[n] / limit, 0, 1)));
         var points = Enumerable.Range(1, data.Length - 1).Select(P).ToArray();
         var area = new StreamGeometry();
@@ -138,5 +142,12 @@ public sealed class Spark : FrameworkElement
         }
         var color = ((SolidColorBrush)Ink).Color;
         dc.DrawGeometry(new LinearGradientBrush(Color.FromArgb(60, color.R, color.G, color.B), Colors.Transparent, 90), new Pen(Ink, 1.8), area);
+        if (Marker is double fraction)
+        {
+            double x = ActualWidth * fraction;
+            var point = P((int)Math.Round(fraction * (data.Length - 1)));
+            dc.DrawLine(new Pen(Ink, 1), new Point(x, 0), new Point(x, ActualHeight));
+            dc.DrawEllipse(Brushes.White, new Pen(Ink, 2), new Point(x, point.Y), 4, 4);
+        }
     }
 }

@@ -11,7 +11,8 @@ public partial class MainWindow : Window
 {
     readonly PcMonitor monitor = new();
     readonly IEffects effects;
-    readonly Profile profile;
+    readonly Profile profile, baseline, powerBaseline;
+    bool recoveryNeeded;
     readonly Preferences prefs;
     readonly GameWatch watch = new();
     readonly DispatcherTimer stats = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -21,8 +22,7 @@ public partial class MainWindow : Window
     string? playing;
     Action<Sample>? update;
     readonly List<double> cpuHistory = [], ramHistory = [];
-    static readonly string[] Titles = ["Обзор", "Игровой профиль", "Мои игры", "Процессы", "Приложения", "Сравнение FPS", "Настройки Windows", "Диагностика"];
-    static readonly string[] Icons = ["\uE80F", "\uE945", "\uE7FC", "\uE9D2", "\uE71D", "\uE9D9", "\uE713", "\uE950"];
+    static readonly string[] Titles = ["Главная", "Общий профиль", "Мои игры", "Процессы", "Приложения", "Сравнение FPS", "Настройки Windows", "Диагностика", "Разовая настройка"];
 
     public MainWindow() : this(new WindowsEffects(), PreferencesForStart(), Storage.Folder) { }
 
@@ -43,8 +43,10 @@ public partial class MainWindow : Window
         preferencesPath = Path.Combine(folder, "preferences.json");
         tuning = new DriverTuning(nvidia, Path.Combine(folder, "nvidia.json"));
         profile = new Profile(effects, Path.Combine(folder, "session.json"), testPower);
-        var build = Environment.OSVersion.Version.Build;
-        VersionText.Text = $"Windows {(build >= 22000 ? 11 : 10)}  ·  {build}";
+        SetupShell();
+        baseline = new Profile(effects, Path.Combine(folder, "baseline.json"), testPower, allowPriorities: false);
+        powerBaseline = new Profile(effects, Path.Combine(folder, "baseline-power.json"), testPower, allowPriorities: false, powerOnly: true);
+        CheckBaseline();
         StateChanged += (_, _) => {
             Max.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
             Padding = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
@@ -54,15 +56,15 @@ public partial class MainWindow : Window
         stats.Tick += (_, _) => ReadStats();
         games.Tick += (_, _) => CheckGames();
         backgroundTimer.Tick += (_, _) => SampleWindows();
-        Loaded += (_, _) => { Navigate(0); ConfigureWatch(); };
+        Loaded += (_, _) => { Navigate(recoveryNeeded ? 8 : 0); ConfigureWatch(); };
     }
 
     void Minimize(object s, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     void Maximize(object s, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     void Exit(object s, RoutedEventArgs e) => Close();
-    void Retry(object s, RoutedEventArgs e) => Stop();
+    void Retry(object s, RoutedEventArgs e) { if (Pending) Stop(); else Navigate(8); }
     bool Pending => !active && profile.Exists;
-    bool Auto => prefs.Auto && !suspended && prefs.Watched().Length != 0;
+    bool Auto => !recoveryNeeded && prefs.Auto && !suspended && prefs.CanWatch();
     bool Confirm(string message, string title) => MessageBox.Show(this, message, title, MessageBoxButton.YesNo,
         MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
     void Error(Exception ex) => MessageBox.Show(this, ex.Message, "WinBest", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -99,18 +101,18 @@ public partial class MainWindow : Window
 
     void Start(bool automatic, string? game = null)
     {
-        if (locked || active || Pending) return;
+        if (locked || active || Pending || recoveryNeeded) return;
         locked = true;
         revision++;
         try
         {
-            var selection = game == null ? null : prefs.For(game);
-            var plan = profile.Plan(selection?.Effects ?? prefs.Effects, selection?.BoostAC == true);
+            var selection = prefs.For(game);
+            var plan = profile.Plan(selection.Effects, selection.BoostAC);
             var candidates = Candidates(game);
-            bool diagnose = selection?.Diagnose == true;
+            bool diagnose = selection.Diagnose && captureCancellation == null;
             if (plan.Empty && !automatic && candidates.Length == 0 && !diagnose)
             {
-                MessageBox.Show(this, "Изменений нет. Проверьте выбранные эффекты и питание от сети.", "WinBest");
+                MessageBox.Show(this, "Изменений нет. Выбранные параметры уже действуют или недоступны. Проверьте общий профиль и питание.", "WinBest");
                 return;
             }
             if (!automatic && !Confirm("До остановки профиля или выхода из WinBest\n\n" +
@@ -169,9 +171,11 @@ public partial class MainWindow : Window
         Status.Text = Pending ? "Требуется восстановление" : active
             ? (playing != null ? $"Профиль  ·  {Path.GetFileNameWithoutExtension(playing)}" : "Профиль включён вручную")
             : suspended ? "Автоматика приостановлена" : Auto ? "Ожидание игры" : "Обычный режим";
-        Status.MaxWidth = 280;
+        Status.ToolTip = Status.Text;
         StatusDot.Fill = BrushOf(Pending || suspended ? "Accent" : "Green");
-        Banner.Visibility = Pending ? Visibility.Visible : Visibility.Collapsed;
+        BannerMessage.Text = Pending ? "Верните предыдущие значения перед новой сессией." :
+            "Разовая настройка прервана. Проверьте снимок перед запуском профилей.";
+        Banner.Visibility = Pending || recoveryNeeded ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal void Navigate(int index)
@@ -179,27 +183,8 @@ public partial class MainWindow : Window
         bool changed = page != index;
         page = index;
         update = null;
-        Menu.Children.Clear(); Page.Children.Clear();
-        Heading.Text = Titles[index];
-        UpdateStatus();
-        foreach (int i in new[] { 0, 1, 2, 3, 7, 5, 4, 6 })
-        {
-            if (i is 0 or 3 or 6)
-                Menu.Children.Add(LabelText(i == 0 ? "ОСНОВНОЕ" : i == 3 ? "ИНСТРУМЕНТЫ" : "СИСТЕМА", 11, "Sub", true, new Thickness(12, i == 0 ? 2 : 23, 0, 9)));
-            int target = i;
-            var b = Btn("", () => Navigate(target));
-            var content = new StackPanel { Orientation = Orientation.Horizontal };
-            var color = index == i ? "Accent" : "Sub";
-            content.Children.Add(Glyph(Icons[i], 17, color));
-            content.Children.Add(LabelText(i == 6 ? "Параметры" : Titles[i], 14, color, index == i, new Thickness(13, 0, 0, 1)));
-            b.Content = content;
-            b.HorizontalContentAlignment = HorizontalAlignment.Left;
-            b.Padding = new Thickness(12, 0, 0, 0);
-            b.Height = 43;
-            b.Margin = new Thickness(0, 0, 0, 3);
-            b.Background = index == i ? BrushOf("Tint") : Brushes.Transparent;
-            Menu.Children.Add(b);
-        }
+        Page.Children.Clear();
+        RefreshShell(index);
         try
         {
             switch (index)
@@ -212,6 +197,7 @@ public partial class MainWindow : Window
                 case 5: BenchPage(); break;
                 case 6: SettingsPage(); break;
                 case 7: DiagnosticsPage(); break;
+                case 8: BaselinePage(); break;
             }
         }
         catch (Exception ex) { Add(Note("Не удалось открыть раздел. " + ex.Message)); }
@@ -221,19 +207,19 @@ public partial class MainWindow : Window
 
     void Telemetry()
     {
-        if (WindowState != WindowState.Minimized && page == 0 && update != null)
+        if (WindowState != WindowState.Minimized && page is 0 or 3 && update != null)
         { ReadStats(); stats.Start(); }
         else stats.Stop();
     }
     void ReadStats()
     {
         var s = monitor.Read();
-        if (s.Cpu.HasValue) cpuHistory.Add(s.Cpu.Value);
-        ramHistory.Add(s.Ram);
+        if (page == 3 && s.Cpu.HasValue) cpuHistory.Add(s.Cpu.Value);
+        if (page == 3) ramHistory.Add(s.Ram);
         if (cpuHistory.Count > 45) cpuHistory.RemoveAt(0);
         if (ramHistory.Count > 45) ramHistory.RemoveAt(0);
+        PowerLabel.Text = s.Power.Split('·')[0].Trim();
+        PowerLabel.ToolTip = s.Power;
         update?.Invoke(s);
     }
 }
-
-

@@ -30,7 +30,7 @@ public partial class MainWindow
         recordingWithProfile = fromProfile;
         var path = diagnosticGame;
         var label = path == null ? "Вся система" : GameName(path);
-        bool smooth = path != null && prefs.For(path).Smooth;
+        bool smooth = prefs.For(path).Smooth;
         latest = null;
         var progress = new Progress<Reading>(point =>
         {
@@ -54,7 +54,8 @@ public partial class MainWindow
         {
             captureCancellation = null;
             recordingWithProfile = false;
-            if (!closed && page == 7) Navigate(7);
+            if (!closed && page is 0 or 7 or 8) Navigate(page);
+            else if (!closed) SessionControls();
         }
     }
     void DiagnosticsPage()

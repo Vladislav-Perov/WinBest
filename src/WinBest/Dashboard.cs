@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -9,93 +11,115 @@ public partial class MainWindow
 {
     Button SessionButton()
     {
-        var b = Btn(active ? "Вернуть настройки" : "Включить профиль", () => { if (active) Stop(); else Start(false); }, true);
-        b.IsEnabled = !Pending && (active || prefs.Effects.Count > 0);
+        var b = Btn(active ? "Завершить профиль" : "Включить профиль", () => { if (active) Stop(); else Start(false); }, true);
+        b.IsEnabled = !recoveryNeeded && !Pending && (active || prefs.Common.Enabled);
         b.Height = 41;
         b.Padding = new Thickness(19, 0, 19, 0);
         return b;
     }
 
+    internal string? HomeGame => active ? playing :
+        prefs.Games.FirstOrDefault(g => string.Equals(g, prefs.SelectedGame, StringComparison.OrdinalIgnoreCase))
+        ?? prefs.Games.FirstOrDefault();
+
     void Dashboard()
     {
-        var hero = new Grid { Height = 206, Margin = new Thickness(0, 0, 0, 10) };
-        hero.Children.Add(new Landscape());
-        var content = new StackPanel { Margin = new Thickness(27, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
-        content.Children.Add(LabelText(active ? "ИГРОВОЙ РЕЖИМ" : "ИГРОВОЙ ПРОФИЛЬ", 12, "Accent", true));
-        content.Children.Add(LabelText(active ? "Профиль включён" : "Подготовка к игре", 30, "Text", true, new Thickness(0, 6, 0, 4)));
-        string info = active ? (profile.Exists ? "Исходные значения сохранены" : "Ожидание нагрузки или изменений") :
-            $"Выбрано эффектов — {prefs.Effects.Count} из {WinBest.Effect.All.Length}    ·    " + (Auto ? "Автоматически" : "Вручную");
-        content.Children.Add(LabelText(info, 14, "Text"));
-        var config = Btn("Настроить", () => Navigate(1));
-        config.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(34, 255, 255, 255));
-        config.Height = 41;
-        var actions = Horizontal(SessionButton(), config);
-        actions.Margin = new Thickness(0, 22, 0, 0);
-        content.Children.Add(actions);
-        hero.Children.Add(content);
-        Add(hero);
-        Section("Состояние системы", "Все процессы  →", () => Navigate(3));
-        var cpu = LabelText("—", 27, "Text", true);
-        var ram = LabelText("—", 27, "Text", true);
-        var count = LabelText("—", 27, "Text", true);
-        var usage = LabelText("", 13, "Sub");
-        var power = LabelText("", 13, "Sub");
-        var cpuGraph = new Spark { Ink = BrushOf("Accent"), Width = 96, Height = 39 };
-        var ramGraph = new Spark { Ink = BrushOf("Green"), Width = 96, Height = 39 };
-        Border Metric(string label, string icon, TextBlock value, TextBlock detail, Spark? graph)
+        detectedCyberpunk ??= Cyberpunk.Detect();
+        var shortcut = HomeGame ?? detectedCyberpunk;
+        var dock = new Grid();
+        dock.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(.46, GridUnitType.Star), MinWidth = 466, MaxWidth = 620 });
+        dock.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(.54, GridUnitType.Star) });
+        var tiles = new StackPanel();
+        dock.Children.Add(tiles);
+        var launch = new StackPanel();
+        var mode = Horizontal(Glyph("\uE7FC", 20), LabelText(active ? "Профиль активен" :
+            Auto ? "Ожидание запуска игры" : "Ручной режим", 15, "Accent", true));
+        launch.Children.Add(mode);
+        var name = LabelText("Игровой режим", 35, "Text", true, new Thickness(0,14,0,9));
+        name.FontFamily = (System.Windows.Media.FontFamily)FindResource("Display");
+        launch.Children.Add(name);
+        string info = active ? playing != null ? GameName(playing) : "Общий профиль" :
+            prefs.Games.Count == 0 ? "Один профиль для всех игр" :
+            $"Игр в библиотеке — {prefs.Games.Count}     ·     С исключениями — {prefs.Profiles.Count}";
+        launch.Children.Add(LabelText(info, 15, "Sub"));
+        var manual = CommandButton(active ? "Завершить профиль" : "Включить вручную", active ? "\uE71A" : "\uE768",
+            () => { if (active) Stop(); else Start(false); }, true);
+        manual.ToolTip = !active && !prefs.Common.Enabled ? "Выберите действия в общем профиле" : active ? "Вернуть временные изменения" : "Применить общий профиль без привязки к игре";
+        manual.IsEnabled = active || prefs.Common.Enabled && !Pending && !recoveryNeeded;
+        var config = CommandButton("Настроить", "\uE9E9", () => Navigate(1));
+        var actions = Horizontal(manual, config);
+        actions.Margin = new Thickness(0,20,0,18);
+        launch.Children.Add(actions);
+        var auto = AutoControl();
+        var autoLine = new DockPanel();
+        DockPanel.SetDock(auto, Dock.Right);
+        autoLine.Children.Add(auto);
+        string caption = !active && !prefs.Auto && !prefs.CanWatch() && prefs.Games.Count > 0 ? "Нет игр с выбранными действиями" :
+            !auto.IsEnabled && prefs.Games.Count == 0 ? "Добавьте игры для автоматики" :
+            !prefs.Auto && detectedCyberpunk != null && prefs.Games.Count == 0 ? "Автозапуск профиля · Cyberpunk 2077" : "Включать при запуске игр";
+        autoLine.Children.Add(LabelText(caption, 14, "Text", true));
+        launch.Children.Add(autoLine);
+        tiles.Children.Add(GlassTile(launch));
+
+        var health = new StackPanel();
+        var header = new DockPanel();
+        var processes = InlineAction("Проверить ПК  →", () => Navigate(8));
+        DockPanel.SetDock(processes, Dock.Right);
+        header.Children.Add(processes);
+        header.Children.Add(LabelText("Состояние системы", 19, "Text", true));
+        health.Children.Add(header);
+        var cpu = LabelText("…", 24, "Text", true);
+        var ram = LabelText("…", 24, "Text", true);
+        var count = LabelText("…", 24, "Text", true);
+        StackPanel Metric(string title, TextBlock value)
         {
-            var stack = new StackPanel();
-            stack.Children.Add(Horizontal(Glyph(icon, 16, label == "Память" ? "Green" : "Accent"), LabelText(label, 14, "Sub", true)));
-            var middle = new DockPanel { Margin = new Thickness(0, 8, 0, 7) };
-            if (graph != null) { DockPanel.SetDock(graph, Dock.Right); middle.Children.Add(graph); }
-            middle.Children.Add(value); stack.Children.Add(middle); stack.Children.Add(detail);
-            return Card(stack);
+            var box = new StackPanel();
+            box.Children.Add(LabelText(title, 14, "Sub"));
+            box.Children.Add(value);
+            return box;
         }
-        var chip = LabelText(PcMonitor.Processor, 13, "Sub");
-        Add(Columns(Metric("Процессор", "\uE950", cpu, chip, cpuGraph),
-            Metric("Память", "\uE964", ram, usage, ramGraph), Metric("Процессы", "\uE9D2", count, power, null)));
-        update = s => {
+        var values = Columns(Metric("ЦП", cpu), Metric("ОЗУ", ram), Metric("Процессы", count));
+        values.Margin = new Thickness(0,10,0,10);
+        health.Children.Add(values);
+        var gamesRow = new DockPanel();
+        var library = InlineAction("Мои игры  →", () => ShowGame(null));
+        DockPanel.SetDock(library, Dock.Right);
+        gamesRow.Children.Add(library);
+        if (shortcut != null && File.Exists(shortcut))
+        {
+            var quick = InlineAction("▷   Запустить " + GameName(shortcut), () => LaunchGame(shortcut));
+            quick.HorizontalAlignment = HorizontalAlignment.Left;
+            quick.ToolTip = shortcut;
+            quick.IsEnabled = !Pending && !recoveryNeeded;
+            gamesRow.Children.Add(quick);
+        }
+        else gamesRow.Children.Add(LabelText("Добавьте игры для быстрого запуска", 13, "Sub"));
+        health.Children.Add(gamesRow);
+        var tile = GlassTile(health, 21);
+        tile.Margin = new Thickness(0,16,0,16);
+        tiles.Children.Add(tile);
+        Add(dock);
+        HomeReport();
+        update = s =>
+        {
             cpu.Text = s.Cpu.HasValue ? $"{s.Cpu:F0}%" : "…";
-            ram.Text = $"{s.Ram:F0}%"; usage.Text = $"{s.Used:F1} из {s.Total:F1} ГиБ";
-            count.Text = s.Processes.ToString(); power.Text = "Питание  ·  " + s.Power;
-            cpuGraph.Plot(cpuHistory); ramGraph.Plot(ramHistory);
+            ram.Text = $"{s.Ram:F0}%";
+            ram.ToolTip = $"{s.Used:F1} из {s.Total:F1} ГиБ";
+            count.Text = s.Processes.ToString();
         };
-        Section("Перед запуском");
-        var rows = new StackPanel();
-        rows.Children.Add(Row("Видеокарта для игры", string.Join("  /  ", PcMonitor.Graphics()), Settings("display-advancedgraphics", "Выбрать GPU  ↗"), "\uE7F4"));
-        rows.Children.Add(new Border { Height = 1, Background = BrushOf("Line"), Margin = new Thickness(0, 14, 0, 14) });
-        rows.Children.Add(Row("Фоновые приложения", "Проверьте автозагрузку и установленные программы.", Btn("Проверить  →", () => Navigate(4)), "\uE71D"));
-        Add(Card(rows, 19));
     }
 
-    void ProfilePage()
+    void LaunchGame(string path)
     {
-        Add(Note("Общие настройки эффектов Windows. Индивидуальные параметры питания и эффектов доступны в разделе «Мои игры»."));
-        if (playing != null && prefs.Profiles.ContainsKey(playing))
-            Add(Note("Сейчас действует отдельный профиль " + GameName(playing) + ". Здесь показан общий набор."));
-        var top = new StackPanel();
-        top.Children.Add(Row(active ? "Профиль включён" : "Временные изменения",
-            active && watch.OwnsSession ? "Ручная остановка также выключит автоматический режим." : "При закрытии WinBest вернёт исходные значения.", SessionButton(), "\uE945"));
-        Add(Card(top));
-        bool canEdit = !active && !Pending && !prefs.Auto;
-        Section("Отключать во время игры", canEdit ? (prefs.Effects.Count == WinBest.Effect.All.Length ? "Снять выбор" : "Выбрать всё") : null,
-            () => { prefs.Effects = prefs.Effects.Count == WinBest.Effect.All.Length ? [] : WinBest.Effect.All.Select(e => e.Id).ToList(); Save(); Navigate(1); });
-        if (!canEdit) Add(Note("Для редактирования завершите сессию, восстановите снимок и отключите автоматику в разделе «Мои игры»."));
-        var rows = new StackPanel();
-        foreach (var e in WinBest.Effect.All)
+        if (Pending || !File.Exists(path)) return;
+        if (string.Equals(path, detectedCyberpunk, StringComparison.OrdinalIgnoreCase))
         {
-            if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Background = BrushOf("Line"), Margin = new Thickness(0, 11, 0, 11) });
-            var toggle = Toggle(e.Title, prefs.Effects.Contains(e.Id), on =>
-            {
-                if (on) prefs.Effects.Add(e.Id); else prefs.Effects.Remove(e.Id);
-                Save(); Navigate(1);
-            });
-            toggle.IsEnabled = canEdit;
-            var state = LabelText(effects.Read(e) ? "В Windows включено" : "В Windows выключено", 13, "Sub");
-            rows.Children.Add(Row(e.Title, e.Detail, Horizontal(state, toggle)));
+            Process.Start(new ProcessStartInfo("steam://rungameid/1091500") { UseShellExecute = true });
+            return;
         }
-        Add(Card(rows));
-        Add(Note("Приложения с собственными анимациями могут игнорировать эти параметры. Профиль не завершает процессы и не удаляет файлы."));
+        if (!prefs.Games.Contains(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
+        if (!Confirm($"Запустить игру из выбранного файла?\n\n{path}", "Запуск игры")) return;
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! })?.Dispose();
     }
 
 }
