@@ -13,7 +13,7 @@ public partial class MainWindow : Window
     readonly IEffects effects;
     readonly Profile profile, baseline, powerBaseline;
     bool recoveryNeeded;
-    readonly Preferences prefs;
+    Preferences prefs;
     readonly GameWatch watch = new();
     readonly DispatcherTimer stats = new() { Interval = TimeSpan.FromSeconds(2) };
     readonly DispatcherTimer games = new() { Interval = TimeSpan.FromSeconds(4) };
@@ -22,7 +22,7 @@ public partial class MainWindow : Window
     string? playing;
     Action<Sample>? update;
     readonly List<double> cpuHistory = [], ramHistory = [];
-    static readonly string[] Titles = ["Главная", "Общий профиль", "Мои игры", "Процессы", "Приложения", "Сравнение FPS", "Настройки Windows", "Диагностика", "Разовая настройка"];
+    static readonly string[] Titles = ["Главная", "Общий профиль", "Мои игры", "Процессы", "Приложения", "Сравнение FPS", "Настройки Windows", "Диагностика", "Разовая настройка", "Библиотека Steam"];
 
     public MainWindow() : this(new WindowsEffects(), PreferencesForStart(), Storage.Folder) { }
 
@@ -163,13 +163,13 @@ public partial class MainWindow : Window
             if (!Confirm(ex.Message + "\nЗакрыть WinBest и повторить восстановление при новом запуске?", "Восстановление не завершено"))
             { args.Cancel = true; locked = false; return; }
         }
-        closed = true; stats.Stop(); games.Stop(); backgroundTimer.Stop(); captureCancellation?.Cancel();
+        closed = true; steamCancellation?.Cancel(); stats.Stop(); games.Stop(); backgroundTimer.Stop(); captureCancellation?.Cancel();
     }
 
     void UpdateStatus()
     {
         Status.Text = Pending ? "Требуется восстановление" : active
-            ? (playing != null ? $"Профиль  ·  {Path.GetFileNameWithoutExtension(playing)}" : "Профиль включён вручную")
+            ? (playing != null ? $"Профиль  ·  {GameName(playing)}" : "Профиль включён вручную")
             : suspended ? "Автоматика приостановлена" : Auto ? "Ожидание игры" : "Обычный режим";
         Status.ToolTip = Status.Text;
         StatusDot.Fill = BrushOf(Pending || suspended ? "Accent" : "Green");
@@ -181,6 +181,13 @@ public partial class MainWindow : Window
     internal void Navigate(int index)
     {
         bool changed = page != index;
+        if (page == 9 && changed)
+        {
+            steamCancellation?.Cancel();
+            selectedSteam.Clear();
+            steamScan = null;
+            pickingExe = null;
+        }
         page = index;
         update = null;
         Page.Children.Clear();
@@ -198,6 +205,7 @@ public partial class MainWindow : Window
                 case 6: SettingsPage(); break;
                 case 7: DiagnosticsPage(); break;
                 case 8: BaselinePage(); break;
+                case 9: SteamPage(); break;
             }
         }
         catch (Exception ex) { Add(Note("Не удалось открыть раздел. " + ex.Message)); }

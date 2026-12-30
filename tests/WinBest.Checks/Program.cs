@@ -41,6 +41,16 @@ if (args.Contains("--priority"))
     return;
 }
 
+if (args.Contains("--steam"))
+{
+    var timer = Stopwatch.StartNew();
+    var scan = SteamLibrary.Scan(SteamLibrary.Locate());
+    Console.WriteLine($"Libraries {scan.Libraries}   Games {scan.Games.Length}   Ignored {scan.Ignored}   Missing {scan.Missing}   Errors {scan.Errors}   {timer.ElapsedMilliseconds} ms");
+    foreach (var item in scan.Games)
+        Console.WriteLine($"{item.Title.AppId}  {item.Title.Name}  →  {Path.GetFileName(item.Suggested) ?? "?"}  ({string.Join(", ", item.Options.Select(Path.GetFileName))})");
+    return;
+}
+
 if (args.Contains("--nvidia-read"))
 {
     Console.WriteLine(new NvidiaDriver().Read("Cyberpunk2077.exe"));
@@ -58,10 +68,11 @@ static bool Throws(Action task)
     catch (Exception) { return true; }
 }
 
-if (args.Contains("--session") || args.Contains("--screens") || args.Contains("--measure")) { Preview.Run(args); return; }
+if (args.Contains("--session") || args.Contains("--screens") || args.Contains("--measure") || args.Contains("--steam-ui")) { Preview.Run(args); return; }
 var dir = Directory.CreateTempSubdirectory("WinBest-");
 OptimizationChecks.Run(dir.FullName, Check);
 SharedProfileChecks.Run(dir.FullName, Check);
+SteamChecks.Run(dir.FullName, Check);
 var path = Path.Combine(dir.FullName, "backup.json");
 var watch = new GameWatch();
 var now = DateTimeOffset.UtcNow;

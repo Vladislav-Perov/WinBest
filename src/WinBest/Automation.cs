@@ -15,6 +15,14 @@ public sealed class GameProfile
     // Missing in 0.4 files: a saved profile then represented a complete, explicitly chosen set.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Overrides { get; set; }
+    internal GameProfile Copy()
+    {
+        var copy = (GameProfile)MemberwiseClone();
+        copy.Effects = [.. Effects];
+        copy.BackgroundApps = [.. BackgroundApps];
+        copy.Overrides = Overrides == null ? null : [.. Overrides];
+        return copy;
+    }
     [JsonIgnore] public bool Enabled => BoostAC || Effects.Count != 0 || BackgroundApps.Count > 0 || Diagnose;
     [JsonIgnore] public string Goal => Smooth ? "Ровное время кадра" : "Максимум FPS";
 }
@@ -34,6 +42,31 @@ public sealed class Preferences
     public string[] Watched() => Games.Where(EnabledFor).ToArray();
     public bool CanWatch() => Games.Any(EnabledFor);
     public List<string> Games { get; set; } = [];
+    public Dictionary<string, SteamTitle> Steam { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    internal bool AlreadyAdded(SteamGame game) => Steam.Values.Any(s => s.AppId == game.Title.AppId) ||
+        game.Options.Intersect(Games, StringComparer.OrdinalIgnoreCase).Any();
+
+    internal Preferences WithSteamGames(IEnumerable<(SteamGame Game, string Path)> selection)
+    {
+        if (Auto) throw new InvalidOperationException("Сначала отключите автоматику.");
+        // Stage a batch separately. Cancelling approval or a failed save must not alter existing rules.
+        var next = (Preferences)MemberwiseClone();
+        next.Games = [.. Games];
+        next.Steam = new(Steam, StringComparer.OrdinalIgnoreCase);
+        next.Common = Common.Copy();
+        next.Profiles = Profiles.ToDictionary(x => x.Key, x => x.Value.Copy(), StringComparer.OrdinalIgnoreCase);
+        foreach (var (game, path) in selection)
+        {
+            if (next.AlreadyAdded(game)) continue;
+            if (!SteamLibrary.ValidChoice(game, path) || string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Путь к игре изменился. Обновите список Steam.\n" + path);
+            next.Games.Add(path);
+            next.Steam.Add(path, game.Title);
+        }
+        next.FilterBackgroundApps();
+        return next;
+    }
 
     static readonly string[] Fields = [nameof(GameProfile.BoostAC), nameof(GameProfile.Smooth),
         nameof(GameProfile.Diagnose), nameof(GameProfile.BackgroundApps), .. Effect.All.Select(e => e.Id)];
@@ -95,6 +128,9 @@ public sealed class Preferences
             || p.Games.Any(g => !Path.IsPathFullyQualified(g) || !g.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Некорректные данные профиля.");
         p.Profiles = new(p.Profiles, StringComparer.OrdinalIgnoreCase);
+        p.Steam = (p.Steam ?? []).Where(pair => pair.Value is { AppId: > 0, Name.Length: > 0 and <= 256 }
+                && !pair.Value.Name.Any(char.IsControl) && p.Games.Contains(pair.Key, StringComparer.OrdinalIgnoreCase))
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
         p.FilterBackgroundApps();
         if (p.Watched().Length == 0) p.Auto = false;
         return p;

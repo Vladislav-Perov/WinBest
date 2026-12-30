@@ -106,7 +106,7 @@ public partial class MainWindow
             ("Визуальные эффекты", "Дополнительные параметры анимации и прозрачности.", "easeofaccess-visualeffects", "\uE790")
         }) Add(Card(Row(title, detail, Settings(uri), icon)));
         Section("Устройство");
-        Add(Note($"WinBest 0.5   ·   Windows {Environment.OSVersion.Version.Build}   ·   {string.Join("  /  ", PcMonitor.Graphics())}"));
+        Add(Note($"WinBest 0.6   ·   Windows {Environment.OSVersion.Version.Build}   ·   {string.Join("  /  ", PcMonitor.Graphics())}"));
         Section("Безопасность");
         Add(Note("Чтобы оценить нагрузку Microsoft Defender, найдите MsMpEng в разделе «Процессы». Единичный пик во время сканирования не показывает постоянную нагрузку. WinBest не меняет защиту и исключения."));
     }

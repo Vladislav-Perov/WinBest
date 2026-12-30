@@ -10,7 +10,7 @@ public partial class MainWindow
     internal string? editingGame;
     string? detectedCyberpunk;
     bool Editable => !active && !Pending && !prefs.Auto;
-    static string GameName(string path) => Cyberpunk.IsGame(path) ? "Cyberpunk 2077" : Path.GetFileNameWithoutExtension(path);
+    string GameName(string path) => prefs.Steam.TryGetValue(path, out var entry) ? entry.Name : Cyberpunk.IsGame(path) ? "Cyberpunk 2077" : Path.GetFileNameWithoutExtension(path);
     void ShowGame(string? path)
     {
         if (path != null && prefs.Games.Contains(path) && prefs.SelectedGame != path)
@@ -38,37 +38,18 @@ public partial class MainWindow
 
     CheckBox AutoControl()
     {
-        detectedCyberpunk ??= Cyberpunk.Detect();
-        var paths = prefs.Watched();
-        string? offer = prefs.Games.Count == 0 && prefs.Common.Enabled ? detectedCyberpunk : null;
         var auto = Toggle("Автоматический режим", prefs.Auto, on =>
         {
             if (on)
             {
-                var proposed = offer == null ? paths : [offer];
-                var groups = proposed.GroupBy(path =>
-                {
-                    var item = prefs.For(path);
-                    var changes = item.Effects.Select(id => WinBest.Effect.Find(id).Title).ToList();
-                    if (item.BoostAC) changes.Add("Максимальная производительность от сети");
-                    if (item.Diagnose) changes.Add("Записать нагрузку до 10 минут");
-                    changes.AddRange(item.BackgroundApps.Where(app => BackgroundPolicy.Allowed(app, prefs.Games.Concat(proposed)))
-                        .Select(app => "Снизить приоритет при нагрузке от 2% — " + app));
-                    return string.Join(", ", changes);
-                });
-                var text = string.Join("\n\n", groups.Select(g => string.Join("\n", g) + "\n→  " + g.Key));
-                if (!Confirm((offer != null ? "Добавить найденный Cyberpunk 2077 и включить автоматический режим?\n\n" : "") +
-                    "WinBest применит эти действия при запуске игр без повторного запроса. Эффекты отключатся на время сессии.\n\n" +
-                    text + "\n\nПрофиль первой игры действует до выхода из последней. Разрешить?", "Автоматический режим"))
-                { Navigate(page); return; }
-                if (offer != null) AddGame(offer);
-                if (!prefs.CanWatch()) { Navigate(page); return; }
+                if (prefs.Games.Count == 0) { OpenSteam(); return; }
+                if (!prefs.CanWatch() || !ApproveAutomation(prefs)) { Navigate(page); return; }
             }
             suspended = false;
             prefs.Auto = on;
             Save(); ConfigureWatch(); Navigate(page);
         });
-        auto.IsEnabled = !active && !Pending && !recoveryNeeded && (prefs.Auto || paths.Length > 0 || offer != null);
+        auto.IsEnabled = !active && !Pending && !recoveryNeeded && (prefs.Auto || prefs.CanWatch() || prefs.Games.Count == 0);
         return auto;
     }
 
@@ -82,14 +63,8 @@ public partial class MainWindow
         else if (prefs.Auto) Add(Note("Для редактирования выключите автоматический режим."));
         else if (prefs.Games.Count > 0 && prefs.Watched().Length == 0) Add(Note("Для запуска выберите диагностику, питание, эффекты или фоновые приложения хотя бы в одном профиле."));
 
-        detectedCyberpunk ??= Cyberpunk.Detect();
-        if (detectedCyberpunk is string found && !prefs.Games.Contains(found, StringComparer.OrdinalIgnoreCase))
-        {
-            var add = Btn("Добавить игру", () => { AddGame(found); Save(); Navigate(2); }, true);
-            add.IsEnabled = Editable;
-            Add(Card(Row("Cyberpunk 2077   ·   Найдено в Steam", found, add, "\uE7FC")));
-        }
-
+        var steam = Btn("Найти игры", () => OpenSteam(), true);
+        Add(Card(Row("Библиотека Steam", "Найти игры на всех дисках Steam и добавить сразу несколько в общий профиль.", steam, "\uE7FC")));
         Section("Список игр", Editable ? "+   Добавить игру" : null, () =>
         {
             var dialog = new OpenFileDialog { Filter = "Приложения (*.exe)|*.exe", Multiselect = true };
@@ -105,7 +80,7 @@ public partial class MainWindow
             var remove = Btn("Убрать", () =>
             {
                 if (!Confirm("Убрать из списка и удалить настройки WinBest для " + path + "? Файлы игры сохранятся.", "Удаление профиля")) return;
-                prefs.Games.Remove(path); prefs.Profiles.Remove(path);
+                prefs.Games.Remove(path); prefs.Profiles.Remove(path); prefs.Steam.Remove(path);
                 if (prefs.SelectedGame == path) prefs.SelectedGame = null;
                 Save(); Navigate(2);
             });
@@ -117,9 +92,12 @@ public partial class MainWindow
                 if (captureCancellation == null) { diagnosticGame = path; diagnosticSelectionMade = true; }
                 Navigate(0);
             });
-            home.IsEnabled = !active;
-            Add(Card(Row(GameName(path), path + "\n" + (prefs.Profiles.ContainsKey(path) ? "Есть исключения" : "Общий профиль") +
-                $"   ·   Эффекты {info.Effects.Count}" + (info.BoostAC ? "   ·   Питание от сети" : ""), Horizontal(home, open, remove), "\uE7FC")));
+            bool missing = prefs.Steam.ContainsKey(path) && !File.Exists(path);
+            home.IsEnabled = !active && !missing;
+            string detail = missing ? "EXE недоступен. Подключите диск или уберите запись и заново добавьте игру." :
+                (prefs.Profiles.ContainsKey(path) ? "Есть исключения" : "Общий профиль") +
+                $"   ·   Эффекты {info.Effects.Count}" + (info.BoostAC ? "   ·   Питание от сети" : "");
+            Add(Card(Row(GameName(path), path + "\n" + detail, Horizontal(home, open, remove), "\uE7FC")));
         }
         Add(Note("Если Windows запрещает чтение пути процесса, используйте ручной режим. Программа не добавляет себя в автозагрузку."));
     }

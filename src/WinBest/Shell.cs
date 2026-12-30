@@ -54,7 +54,7 @@ public partial class MainWindow
 
     void RefreshShell(int index)
     {
-        int selected = index switch { 0 or 1 or 2 => 0, 7 => 1, 5 => 2, _ => 3 };
+        int selected = index switch { 0 or 1 or 2 or 9 => 0, 7 => 1, 5 => 2, _ => 3 };
         for (int i = 0; i < Menu.Children.Count; i++)
         {
             var b = (Button)Menu.Children[i];
@@ -82,6 +82,7 @@ public partial class MainWindow
         if (selected == 0 && index != 0)
         {
             Link("Мои игры", () => ShowGame(null), index == 2 && editingGame == null);
+            Link("Steam", () => OpenSteam(), index == 9);
             Link("Общий профиль", () => Navigate(1), index == 1);
         }
         if (selected == 3)

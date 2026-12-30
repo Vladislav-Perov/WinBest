@@ -21,7 +21,7 @@
    <Border DockPanel.Dock="Top" CornerRadius="21" Background="{DynamicResource Glass}" BorderBrush="{StaticResource Edge}"
            BorderThickness="1" Height="58" Margin="0,0,0,18">
     <DockPanel Margin="18,0,6,0">
-     <StackPanel Orientation="Horizontal" Margin="0,0,18,0" ToolTip="WinBest 0.5">
+     <StackPanel Orientation="Horizontal" Margin="0,0,18,0" ToolTip="WinBest 0.6">
       <Viewbox Width="34" Height="26">
        <Path Fill="{StaticResource Accent}" Data="M0,1 L8,1 14,18 18,7 23,7 27,18 33,1 41,1 31,28 24,28 20.5,19 17,28 10,28 Z"/>
       </Viewbox>

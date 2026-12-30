@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -8,6 +9,53 @@ namespace WinBest;
 
 static class Preview
 {
+    static void CheckSteamImport(MainWindow window, string folder)
+    {
+        static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            {
+                yield return child;
+                foreach (var item in Descendants(child)) yield return item;
+            }
+        }
+        static void Click(DependencyObject root, string caption)
+        {
+            var button = Descendants(root).OfType<Button>().Single(b => Equals(b.Content, caption));
+            if (!button.IsEnabled) throw new Exception($"Disabled button {caption}");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        string path = Path.Combine(folder, "DemoGame.exe");
+        string file = Path.Combine(folder, "preferences.json");
+        File.WriteAllBytes(path, []);
+        var demo = new SteamGame(new(123, "Demo"), folder, [path, Path.Combine(folder, "Other.exe")], null);
+        window.DisplaySteam(new SteamScan(1, 0, 0, 0, [demo]));
+        Click(window.Page, "Выбрать EXE");
+        Click(window.Page, "DemoGame.exe");
+        void Submit(string answer)
+        {
+            bool reviewed = false;
+            window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            {
+                var dialog = window.OwnedWindows.Cast<Window>().Single();
+                reviewed = Descendants(dialog).OfType<TextBlock>().Any(label =>
+                    label.Text.Contains(path) && label.Text.Contains(Effect.All.First().Title));
+                Click(dialog, answer);
+            });
+            Click(window.Page, "Добавить и включить автоматику");
+            if (!reviewed) throw new Exception("Missing Steam approval summary");
+        }
+        Submit("Отмена");
+        if (File.Exists(file) || window.HomeGame != null) throw new Exception("Cancellation changed Steam rules");
+        Console.WriteLine("OK  Cancelling Steam approval leaves the library and preferences unchanged");
+        Submit("Разрешить автоматику");
+        if (Preferences.Load(file) is not { Auto: true, Games.Count: 1 } || window.HomeGame != path)
+            throw new Exception("Steam approval did not persist selected EXE");
+        Console.WriteLine("OK  Manual EXE choice and Steam approval persist the reviewed game");
+        File.Delete(path);
+        File.Delete(file);
+    }
+
     internal static void Run(string[] args)
     {
         Thread thread = new(() =>
@@ -34,7 +82,8 @@ static class Preview
             };
             window.ContentRendered += async (_, _) =>
             {
-                if (args.Contains("--session"))
+                if (args.Contains("--steam-ui")) CheckSteamImport(window, dir.FullName);
+                else if (args.Contains("--session"))
                 {
                     var path = Path.Combine(dir.FullName, "session.json");
                     for (int i = 0; i < 80 && !File.Exists(path); i++) await Task.Delay(100);
@@ -71,7 +120,7 @@ static class Preview
                 else
                 {
                     Directory.CreateDirectory("artifacts");
-                    for (int i = 0; i < 16; i++)
+                    for (int i = 0; i < 18; i++)
                     {
                         if (i == 8)
                         {
@@ -101,7 +150,27 @@ static class Preview
                             var oneTime = new Profile(fake, Path.Combine(dir.FullName, "baseline.json"), power, allowPriorities: false);
                             oneTime.Apply(oneTime.Plan(Effect.All.Select(e => e.Id), false));
                         }
-                        window.Navigate(i switch { 8 or 10 => 2, 9 => 7, 11 or 14 or 15 => 8, 12 or 13 => 0, _ => i });
+                        if (i is 16 or 17)
+                        {
+                            window.Width = i == 16 ? 1280 : 860;
+                            window.Height = i == 16 ? 820 : 540;
+                            SteamGame Demo(uint id, string name, params string[] paths)
+                            {
+                                string folder = Path.Combine(@"D:\SteamLibrary\steamapps\common", name);
+                                var options = paths.Select(p => Path.Combine(folder, p)).ToArray();
+                                return new(new(id, name), folder, options, paths.Length == 1 ? options[0] : null);
+                            }
+                            window.DisplaySteam(new SteamScan(2, 1, 0, 0,
+                            [
+                                Demo(11, "Night Circuit", "NightCircuit.exe", @"Binaries\Win64\NightCircuit-Win64-Shipping.exe"),
+                                Demo(12, "Alpine Trails", "AlpineTrails.exe"),
+                                Demo(13, "Copper Skies", "CopperSkies.exe"),
+                                Demo(14, "Far Orbit", @"bin\FarOrbit.exe"),
+                                Demo(15, "Grand Rally", "Rally.exe"),
+                                Demo(16, "Tidal Drift", "TidalDrift.exe")
+                            ]));
+                        }
+                        else window.Navigate(i switch { 8 or 10 => 2, 9 => 7, 11 or 14 or 15 => 8, 12 or 13 => 0, _ => i });
                         if (i == 10) window.Scroll.ScrollToVerticalOffset(660);
                         await Task.Delay(i is 0 or 3 ? 2300 : 220);
                         if (window.Page.Children.OfType<System.Windows.Controls.TextBlock>().Any(label => label.Text.StartsWith("Не удалось открыть раздел")))

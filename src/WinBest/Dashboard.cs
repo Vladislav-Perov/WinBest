@@ -56,7 +56,7 @@ public partial class MainWindow
         autoLine.Children.Add(auto);
         string caption = !active && !prefs.Auto && !prefs.CanWatch() && prefs.Games.Count > 0 ? "Нет игр с выбранными действиями" :
             !auto.IsEnabled && prefs.Games.Count == 0 ? "Добавьте игры для автоматики" :
-            !prefs.Auto && detectedCyberpunk != null && prefs.Games.Count == 0 ? "Автозапуск профиля · Cyberpunk 2077" : "Включать при запуске игр";
+            !prefs.Auto && prefs.Games.Count == 0 ? "Выбрать игры для автоматики" : "Включать при запуске игр";
         autoLine.Children.Add(LabelText(caption, 14, "Text", true));
         launch.Children.Add(autoLine);
         tiles.Children.Add(GlassTile(launch));
@@ -112,6 +112,11 @@ public partial class MainWindow
     void LaunchGame(string path)
     {
         if (Pending || !File.Exists(path)) return;
+        if (prefs.Steam.TryGetValue(path, out var title))
+        {
+            Process.Start(new ProcessStartInfo($"steam://rungameid/{title.AppId}") { UseShellExecute = true })?.Dispose();
+            return;
+        }
         if (string.Equals(path, detectedCyberpunk, StringComparison.OrdinalIgnoreCase))
         {
             Process.Start(new ProcessStartInfo("steam://rungameid/1091500") { UseShellExecute = true });
