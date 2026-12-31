@@ -6,16 +6,16 @@ using System.Runtime.InteropServices;
 namespace WinBest;
 
 public record BackgroundWindow(int Pid, long Start, string Path);
-public record WindowLoad(BackgroundWindow Target, double CpuSeconds);
+public record WindowLoad(BackgroundWindow Target, double CpuSeconds, long Memory = 0, ProcessPriorityClass Priority = ProcessPriorityClass.Normal);
 public interface IWindowPriorities
 {
-    void Lower(BackgroundWindow target);
+    bool Lower(BackgroundWindow target);
     void Restore(BackgroundWindow target);
 }
 
 public sealed class BackgroundPolicy : IWindowPriorities
 {
-    public const double Threshold = 2;
+
     [DllImport("user32.dll")] static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint window, out int pid);
     internal static int ForegroundPid()
@@ -31,7 +31,20 @@ public sealed class BackgroundPolicy : IWindowPriorities
         "winlogon","securityhealthsystray","securityhealthservice","smss","lsass","svchost","sihost","fontdrvhost",
         "searchhost","startmenuexperiencehost","applicationframehost","shellexperiencehost","conhost","runtimebroker"
     };
-    public static bool Allowed(string path, IEnumerable<string> games)
+    static readonly HashSet<string> Protected = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "discordptb","teamspeak","ts3client_win64","ts3client_win32","mumble","obs64","obs32","streamlabs obs",
+        "gamebar","gamebarftserver","audiodg","nvidia overlay","radeonsoftware","eadesktop","battle.net","upc",
+        "msmpengcp","mssense","nissrv","avp","avpui","avastui","avgui","ekrn","mbamservice","securityhealthhost"
+    };
+    public static bool Allowed(string path, IEnumerable<string> games) =>
+        !Protected.Contains(Path.GetFileNameWithoutExtension(path) ?? "") && ValidTarget(path, games);
+
+    internal static bool EligibleName(string name, IEnumerable<string> games) =>
+        !Protected.Contains(name) && !Excluded.Contains(name) &&
+        !games.Any(game => name.Equals(Path.GetFileNameWithoutExtension(game), StringComparison.OrdinalIgnoreCase));
+
+    static bool ValidTarget(string path, IEnumerable<string> games)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") ||
             !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
@@ -43,63 +56,59 @@ public sealed class BackgroundPolicy : IWindowPriorities
     }
 
     static bool Transient(Exception ex) => ex is Win32Exception or InvalidOperationException or NotSupportedException or ArgumentException;
-    public static List<WindowLoad> Scan(string[] paths)
+    // A single snapshot for all rules. Only the on-demand picker reads paths of other windows.
+    internal static List<WindowLoad> Scan(string[]? paths, string[]? games = null)
     {
         var result = new List<WindowLoad>();
+        var names = paths?.Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase);
         using var self = Process.GetCurrentProcess();
-        foreach (var group in paths.GroupBy(Path.GetFileNameWithoutExtension, StringComparer.OrdinalIgnoreCase))
-        foreach (var process in Process.GetProcessesByName(group.Key))
+        int session = self.SessionId;
+        foreach (var process in Process.GetProcesses())
         using (process)
         {
             try
             {
-                if (process.Id == Environment.ProcessId || process.SessionId != self.SessionId || process.MainWindowHandle == 0 ||
-                    process.PriorityClass != ProcessPriorityClass.Normal || process.MainModule?.FileName is not string file ||
-                    !group.Contains(file, StringComparer.OrdinalIgnoreCase)) continue;
-                result.Add(new(new(process.Id, process.StartTime.ToUniversalTime().Ticks, file), process.TotalProcessorTime.TotalSeconds));
+                if (process.Id == 0 || process.Id == Environment.ProcessId || names?.Contains(process.ProcessName) == false ||
+                    process.SessionId != session || process.MainWindowHandle == 0 ||
+                    process.MainModule?.FileName is not string file || paths?.Contains(file, StringComparer.OrdinalIgnoreCase) == false ||
+                    !Allowed(file, games ?? [])) continue;
+                var priority = process.PriorityClass;
+                if (paths == null && priority != ProcessPriorityClass.Normal) continue;
+                result.Add(new(new(process.Id, process.StartTime.ToUniversalTime().Ticks, file),
+                    process.TotalProcessorTime.TotalSeconds, process.WorkingSet64, priority));
             }
             catch (Exception ex) when (Transient(ex)) { }
         }
         return result;
     }
 
-    public static IEnumerable<BackgroundWindow> Busy(List<WindowLoad> before, List<WindowLoad> after, double interval, int processors)
+    static bool Change(BackgroundWindow target, bool undo)
     {
-        if (interval < 2 || interval > 30 || processors < 1) yield break;
-        foreach (var item in after)
-        {
-            var previous = before.FirstOrDefault(b => b.Target == item.Target);
-            if (previous != null && 100 * (item.CpuSeconds - previous.CpuSeconds) / interval / processors >= Threshold)
-                yield return item.Target;
-        }
-    }
-
-    static void Change(BackgroundWindow target, bool undo)
-    {
-        if (!Allowed(target.Path, [])) throw new InvalidDataException("Недопустимый путь фонового приложения.");
+        if (!(undo ? ValidTarget(target.Path, []) : Allowed(target.Path, []))) throw new InvalidDataException("Недопустимый путь фонового приложения.");
         try
         {
             using var self = Process.GetCurrentProcess();
             using var process = Process.GetProcessById(target.Pid);
             if (process.Id == self.Id || process.SessionId != self.SessionId || process.StartTime.ToUniversalTime().Ticks != target.Start ||
-                !string.Equals(process.MainModule?.FileName, target.Path, StringComparison.OrdinalIgnoreCase)) return;
-            if (!undo && (process.MainWindowHandle == 0 || process.Id == ForegroundPid())) return;
+                !string.Equals(process.MainModule?.FileName, target.Path, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!undo && (process.MainWindowHandle == 0 || process.Id == ForegroundPid())) return false;
             var expected = undo ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;
             var next = undo ? ProcessPriorityClass.Normal : ProcessPriorityClass.BelowNormal;
-            if (process.PriorityClass != expected) return;
+            if (process.PriorityClass != expected) return false;
             process.PriorityClass = next;
             process.Refresh();
             if (process.PriorityClass != next) throw new IOException("Не удалось проверить приоритет " + process.ProcessName);
+            return true;
         }
         catch (ArgumentException) { } // PID no longer present
         catch (InvalidOperationException) when (!StillRunning(target)) { }
+        return false;
     }
     static bool StillRunning(BackgroundWindow target)
     {
         try { using var p = Process.GetProcessById(target.Pid); return !p.HasExited; }
         catch (ArgumentException) { return false; }
     }
-    public void Lower(BackgroundWindow target) => Change(target, false);
+    public bool Lower(BackgroundWindow target) => Change(target, false);
     public void Restore(BackgroundWindow target) => Change(target, true);
 }
-

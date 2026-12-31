@@ -19,6 +19,8 @@ public partial class MainWindow
             sensors = comparisons[i];
             imported = true;
         }
+        if (run == null && report == null && history.Items.FirstOrDefault() is { } stored)
+            run = stored.Run;
         var body = new Grid();
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(.33, GridUnitType.Star), MinWidth = 315 });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(.67, GridUnitType.Star) });
@@ -32,7 +34,12 @@ public partial class MainWindow
         if (!running && run != null)
         {
             var gameName = string.IsNullOrWhiteSpace(run.Game) ? "Замер FPS" : GameName(run.Game);
-            var title = InlineAction((imported ? "CSV · " : "") + gameName + "  ↗", () => Navigate(imported ? 5 : 7));
+            bool historical = run.Source == "История";
+            var title = InlineAction((historical ? "История · " : imported ? "CSV · " : "") + gameName + "  ↗", () =>
+            {
+                if (historical) historyOpen = true;
+                Navigate(imported || historical ? 5 : 7);
+            });
             title.HorizontalAlignment = HorizontalAlignment.Left;
             title.FontSize = 19;
             title.ToolTip = run.Source;
@@ -55,19 +62,19 @@ public partial class MainWindow
             bool measured = report != null;
             left.Children.Add(LabelText(running ? "Идёт запись" : measured ? "Замер датчиков" : "С чего начать", 22, "Text", true));
             left.Children.Add(LabelText(running ? "Датчики системы" : measured ? $"{report!.Label}   ·   {report.Start:HH:mm}" :
-                "Быстрая настройка Windows", 14, "Sub", false, new Thickness(0,6,0,13)));
-            var button = InlineAction(running || measured ? "Открыть разбор  →" : "Проверить настройки  →",
-                () => Navigate(running || measured ? 7 : 8));
+                "Проверьте игру до изменений", 14, "Sub", false, new Thickness(0,6,0,13)));
+            var button = InlineAction(running || measured ? "Открыть разбор  →" : "Выбрать игру  →",
+                () => { if (!running && !measured) choosingGame = prefs.Games.Count > 0; Navigate(7); });
             button.HorizontalAlignment = HorizontalAlignment.Left;
             left.Children.Add(button);
             string hint = running ? "Остановка записи сохранит отчёт в памяти. Игровой профиль продолжит работать." :
-                measured ? "Показания датчиков доступны в разборе. Для расчёта FPS нужны интервалы кадров из CSV." :
-                "Разовые настройки сохраняются после выхода. Игровой режим временно применяет общий профиль и возвращает параметры после сессии.";
+                measured ? "Откройте разбор, чтобы проверить показания датчиков и источник кадров." :
+                "Сначала запишите одну игровую сцену. Повторите её с одним изменением и сравните плавность. Сама запись не меняет настройки Windows.";
             var note = Note(hint);
             note.FontSize = 16;
             note.LineHeight = 24;
             right.Children.Add(note);
-            right.Children.Add(Horizontal(Btn("Запись и разбор", () => Navigate(7)), Btn("Сравнить CSV", () => Navigate(5))));
+            right.Children.Add(Horizontal(Btn(running ? "К записи" : "Запись и разбор", () => Navigate(7)), Btn("История и сравнение", () => Navigate(5))));
         }
         var panel = GlassTile(body);
         panel.MinHeight = 198;

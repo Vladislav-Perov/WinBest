@@ -17,11 +17,11 @@ internal sealed record SteamMetadata(string Type, List<string> Executables)
             {
                 token.ThrowIfCancellationRequested();
                 try { ReadShard(file, installed, result); }
-                catch (Exception e) when (SteamLibrary.Unreadable(e)) { /* Cache can be replaced during updates. */ }
+                catch (Exception e) when (GameLibrary.Unreadable(e)) { /* Cache can be replaced during updates. */ }
                 if (result.Count == installed.Count) break;
             }
         }
-        catch (Exception e) when (SteamLibrary.Unreadable(e)) { }
+        catch (Exception e) when (GameLibrary.Unreadable(e)) { }
         return result;
     }
 

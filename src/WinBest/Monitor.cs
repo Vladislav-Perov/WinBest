@@ -6,7 +6,41 @@ using System.IO;
 namespace WinBest;
 
 public record Sample(double? Cpu, double Ram, double Used, double Total, string Power, int Processes);
-public record TaskRow(string Name, int Pid, long Start, double? Cpu, long Memory, bool Window);
+public record TaskRow(string Name, int Pid, long Start, double? Cpu, long Memory, bool Window)
+{
+    internal AppUsage? Usage { get; init; }
+    internal int Parent { get; init; }
+    internal TaskRow[] Children { get; init; } = [];
+
+    internal static IEnumerable<TaskRow> Group(IEnumerable<TaskRow> selected)
+    {
+        var rows = selected.ToDictionary(x => x.Pid);
+        int Root(TaskRow row)
+        {
+            while (row.Parent > 4 && rows.TryGetValue(row.Parent, out var parent) &&
+                parent.Start > 0 && parent.Start < row.Start &&
+                parent.Name.Equals(row.Name, StringComparison.OrdinalIgnoreCase)) row = parent;
+            return row.Pid;
+        }
+        foreach (var family in rows.Values.GroupBy(Root))
+        {
+            var root = rows[family.Key];
+            var members = family.ToArray();
+            if (members.Length == 1) { yield return root; continue; }
+            var disk = members.Where(x => x.Usage?.Read != null).Select(x => x.Usage!).ToArray();
+            var engine = members.MaxBy(x => x.Usage?.Engine?.Percent)?.Usage?.Engine;
+            yield return root with
+            {
+                Cpu = members.Any(x => x.Cpu != null) ? members.Sum(x => x.Cpu ?? 0) : null,
+                Memory = members.Sum(x => x.Memory),
+                Window = false, Children = members,
+                Usage = new(root.Pid, root.Start, root.Name, false, engine,
+                    disk.Length == 0 ? null : disk.Sum(x => x.Read),
+                    disk.Length == 0 ? null : disk.Sum(x => x.Write))
+            };
+        }
+    }
+}
 public record RunItem(string Name, string Source);
 
 public sealed class PcMonitor
@@ -30,7 +64,7 @@ public sealed class PcMonitor
     [DllImport("psapi.dll")] internal static extern bool EnumProcesses([Out] int[] ids, int bytes, out int returned);
     readonly int[] buffer = new int[4096];
     long previousTotal, previousIdle;
-    public Sample Read()
+    internal double? ReadCpu()
     {
         double? cpu = null;
         if (GetSystemTimes(out var idle, out var kernel, out var user))
@@ -41,6 +75,13 @@ public sealed class PcMonitor
             previousTotal = sum;
             previousIdle = idle;
         }
+        else previousTotal = previousIdle = 0;
+        return cpu;
+    }
+
+    public Sample Read()
+    {
+        var cpu = ReadCpu();
         MemoryInfo mem = new() { Size = (uint)Marshal.SizeOf<MemoryInfo>() };
         if (!GlobalMemoryStatusEx(ref mem)) throw new InvalidOperationException("Не удалось получить данные о памяти.");
         string power = GetSystemPowerStatus(out var battery) ? battery.Ac switch
@@ -86,7 +127,7 @@ public sealed class PcMonitor
                 double? cpu = null;
                 try
                 {
-                    started = p.StartTime.Ticks;
+                    started = p.StartTime.ToFileTimeUtc();
                     var now = new Timing(started, p.TotalProcessorTime.TotalSeconds, Stopwatch.GetTimestamp());
                     result[id] = now;
                     if (baseline != null && baseline.TryGetValue(id, out var before) && before.Started == started)
@@ -106,10 +147,22 @@ public sealed class PcMonitor
 
     public static async Task<List<TaskRow>> Measure(int milliseconds = 1050)
     {
+        using var tracker = new ProcessTracker(null);
+        var clock = Stopwatch.StartNew();
         var before = Times();
         await Task.Delay(milliseconds).ConfigureAwait(false);
+        tracker.Sample(clock.Elapsed.TotalSeconds, milliseconds / 1000d + 1);
         List<TaskRow> result = [];
         Times(result, before);
+        if (tracker.Activity is { } sample)
+        {
+            var rows = sample.Rows.ToDictionary(x => (x.Pid, x.Start));
+            for (int i = 0; i < result.Count; i++)
+            {
+                var t = result[i];
+                result[i] = t with { Parent = tracker.Parent(t.Pid, t.Start), Usage = rows.GetValueOrDefault((t.Pid, t.Start)) };
+            }
+        }
         return result;
     }
 
@@ -127,7 +180,7 @@ public sealed class PcMonitor
     public static void AskToClose(TaskRow row)
     {
         using var p = Process.GetProcessById(row.Pid);
-        if (!row.Window || p.StartTime.Ticks != row.Start || p.ProcessName != row.Name || p.MainWindowHandle == 0 ||
+        if (!row.Window || p.StartTime.ToFileTimeUtc() != row.Start || p.ProcessName != row.Name || p.MainWindowHandle == 0 ||
             !p.CloseMainWindow()) throw new InvalidOperationException("Окно уже закрыто или запрос отклонён.");
     }
 
@@ -150,4 +203,3 @@ public sealed class PcMonitor
         return items.Distinct().OrderBy(i => i.Name).ToList();
     }
 }
-

@@ -12,6 +12,7 @@ public record Benchmark(string Game, int Count, int Skipped, double Seconds, dou
     public FrameSpike[] Spikes { get; init; } = [];
     public double MedianMs { get; init; }
     public double? FirstCounter { get; init; }
+    public int? ProcessId { get; init; }
     public DateTimeOffset Saved { get; init; }
     public double HitchesPerMinute => Hitches * 60 / Seconds;
     public double SlowPerMinute => Slow * 60 / Seconds;
@@ -38,7 +39,13 @@ public record Benchmark(string Game, int Count, int Skipped, double Seconds, dou
     public static Benchmark[] ReadStreams(string path)
     {
         if (new FileInfo(path).Length > 256 * 1024 * 1024) throw new InvalidDataException("Предел размера CSV — 256 МиБ.");
-        using var parser = new TextFieldParser(path) { TextFieldType = FieldType.Delimited };
+        using var stream = File.OpenRead(path);
+        return ReadStreams(stream, path, File.GetLastWriteTimeUtc(path));
+    }
+
+    internal static Benchmark[] ReadStreams(Stream input, string path, DateTimeOffset saved)
+    {
+        using var parser = new TextFieldParser(input) { TextFieldType = FieldType.Delimited };
         string first = parser.PeekChars(8192) ?? "";
         first = first.Split('\r','\n')[0];
         parser.SetDelimiters(first.Contains(';') ? ";" : first.Contains('\t') ? "\t" : ",");
@@ -101,7 +108,7 @@ public record Benchmark(string Game, int Count, int Skipped, double Seconds, dou
                 LowFps(100), frames[(int)Math.Ceiling(n * .99) - 1], frames.Count(f => f > 50), trace,
                 n >= 10000 ? LowFps(1000) : null, frames.Count(f => f > 1000d / 30), stream, path,
                 native ? "Cyberpunk" : "PresentMon", item.GpuCount > 0 ? item.Busy / item.GpuCount : null)
-                { Spikes = spikes, MedianMs = median, FirstCounter = item.FirstCounter, Saved = File.GetLastWriteTimeUtc(path) });
+                { Spikes = spikes, ProcessId = int.TryParse(key.Pid, out int processId) ? processId : null, MedianMs = median, FirstCounter = item.FirstCounter, Saved = saved });
         }
         if (result.Count == 0) throw new InvalidDataException("Нужно хотя бы 100 корректных кадров в одной цепочке.");
         return result.OrderByDescending(x => x.Count).ToArray();

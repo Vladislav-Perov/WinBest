@@ -7,10 +7,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>WinBest.ico</ApplicationIcon>
-    <Version>0.6.0</Version>
+    <Version>0.10.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="../../artifacts/PresentMon-2.6.1-x64.exe" Condition="Exists('../../artifacts/PresentMon-2.6.1-x64.exe')" Link="PresentMon-2.6.1-x64.exe" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../tools/PresentMon-LICENSE.txt" Link="PresentMon-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Resource Include="../../docs/Garnet/night-city.png" Link="Assets/night-city.png" />
     <Resource Include="Assets/Unbounded.ttf" />
     <None Update="Assets/Unbounded-OFL.txt" CopyToOutputDirectory="PreserveNewest" />

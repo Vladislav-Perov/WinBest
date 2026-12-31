@@ -9,29 +9,37 @@ namespace WinBest;
 
 static class Preview
 {
-    static void CheckSteamImport(MainWindow window, string folder)
+    static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {
-        static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
         {
-            foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
-            {
-                yield return child;
-                foreach (var item in Descendants(child)) yield return item;
-            }
+            yield return child;
+            foreach (var item in Descendants(child)) yield return item;
         }
-        static void Click(DependencyObject root, string caption)
-        {
-            var button = Descendants(root).OfType<Button>().Single(b => Equals(b.Content, caption));
-            if (!button.IsEnabled) throw new Exception($"Disabled button {caption}");
-            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        }
+    }
+    static void Click(DependencyObject root, string caption)
+    {
+        var button = Descendants(root).OfType<Button>().Single(b => Equals(b.Content, caption));
+        if (!button.IsEnabled) throw new Exception($"Disabled button {caption}");
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+    static void CheckLibraryImport(MainWindow window, string folder)
+    {
         string path = Path.Combine(folder, "DemoGame.exe");
         string file = Path.Combine(folder, "preferences.json");
         File.WriteAllBytes(path, []);
-        var demo = new SteamGame(new(123, "Demo"), folder, [path, Path.Combine(folder, "Other.exe")], null);
-        window.DisplaySteam(new SteamScan(1, 0, 0, 0, [demo]));
+        var demo = new LibraryGame(new(GameTitle.Epic, "123", "Demo"), folder, [path, Path.Combine(folder, "Other.exe")], null);
+        string gogPath = Path.Combine(folder, "Second.exe");
+        File.WriteAllBytes(gogPath, []);
+        var gog = new LibraryGame(new(GameTitle.Gog, "123", "Second"), folder, [gogPath], gogPath);
+        var scan = new LibraryScan(2, 0, 0, 0, [demo, gog]);
+        window.DisplayLibrary(scan);
+        Click(window.Page, "Epic Games   1");
+        if (Descendants(window.Page).OfType<TextBlock>().Any(label => label.Text.Contains(gogPath)))
+            throw new Exception("Store filter did not hide GOG game");
         Click(window.Page, "Выбрать EXE");
         Click(window.Page, "DemoGame.exe");
+        window.DisplayLibrary(scan with { Games = [demo with { Options = [.. demo.Options] }, gog] }, scan);
         void Submit(string answer)
         {
             bool reviewed = false;
@@ -39,20 +47,23 @@ static class Preview
             {
                 var dialog = window.OwnedWindows.Cast<Window>().Single();
                 reviewed = Descendants(dialog).OfType<TextBlock>().Any(label =>
-                    label.Text.Contains(path) && label.Text.Contains(Effect.All.First().Title));
+                    label.Text.Contains(path) && label.Text.Contains(gogPath) && label.Text.Contains(Effect.All.First().Title));
                 Click(dialog, answer);
             });
             Click(window.Page, "Добавить и включить автоматику");
-            if (!reviewed) throw new Exception("Missing Steam approval summary");
+            if (!reviewed) throw new Exception("Missing cross-store approval summary");
         }
         Submit("Отмена");
-        if (File.Exists(file) || window.HomeGame != null) throw new Exception("Cancellation changed Steam rules");
-        Console.WriteLine("OK  Cancelling Steam approval leaves the library and preferences unchanged");
+        if (File.Exists(file) || window.HomeGame != null) throw new Exception("Cancellation changed library rules");
+        Console.WriteLine("OK  Cancelling cross-store approval leaves the library and preferences unchanged");
         Submit("Разрешить автоматику");
-        if (Preferences.Load(file) is not { Auto: true, Games.Count: 1 } || window.HomeGame != path)
-            throw new Exception("Steam approval did not persist selected EXE");
-        Console.WriteLine("OK  Manual EXE choice and Steam approval persist the reviewed game");
+        var saved = Preferences.Load(file);
+        if (!saved.Auto || !saved.Games.SequenceEqual([path, gogPath]) || window.HomeGame != path ||
+            saved.Library[path].Store != GameTitle.Epic || saved.Library[gogPath].Store != GameTitle.Gog)
+            throw new Exception("cross-store approval did not persist selected EXE");
+        Console.WriteLine("OK  Manual EXE choice and cross-store approval persist the reviewed game");
         File.Delete(path);
+        File.Delete(gogPath);
         File.Delete(file);
     }
 
@@ -82,7 +93,7 @@ static class Preview
             };
             window.ContentRendered += async (_, _) =>
             {
-                if (args.Contains("--steam-ui")) CheckSteamImport(window, dir.FullName);
+                if (args.Contains("--steam-ui") || args.Contains("--library-ui")) CheckLibraryImport(window, dir.FullName);
                 else if (args.Contains("--session"))
                 {
                     var path = Path.Combine(dir.FullName, "session.json");
@@ -120,7 +131,7 @@ static class Preview
                 else
                 {
                     Directory.CreateDirectory("artifacts");
-                    for (int i = 0; i < 18; i++)
+                    for (int i = 0; i < 24; i++)
                     {
                         if (i == 8)
                         {
@@ -154,13 +165,14 @@ static class Preview
                         {
                             window.Width = i == 16 ? 1280 : 860;
                             window.Height = i == 16 ? 820 : 540;
-                            SteamGame Demo(uint id, string name, params string[] paths)
+                            LibraryGame Demo(uint id, string name, params string[] paths)
                             {
-                                string folder = Path.Combine(@"D:\SteamLibrary\steamapps\common", name);
+                                string store = id switch { 11 or 13 => GameTitle.Epic, 12 or 16 => GameTitle.Gog, _ => GameTitle.Steam };
+                                string folder = Path.Combine(@"D:\Games", store, name);
                                 var options = paths.Select(p => Path.Combine(folder, p)).ToArray();
-                                return new(new(id, name), folder, options, paths.Length == 1 ? options[0] : null);
+                                return new(new(store, id.ToString(), name), folder, options, paths.Length == 1 ? options[0] : null);
                             }
-                            window.DisplaySteam(new SteamScan(2, 1, 0, 0,
+                            window.DisplayLibrary(new LibraryScan(2, 1, 0, 0,
                             [
                                 Demo(11, "Night Circuit", "NightCircuit.exe", @"Binaries\Win64\NightCircuit-Win64-Shipping.exe"),
                                 Demo(12, "Alpine Trails", "AlpineTrails.exe"),
@@ -169,6 +181,65 @@ static class Preview
                                 Demo(15, "Grand Rally", "Rally.exe"),
                                 Demo(16, "Tidal Drift", "TidalDrift.exe")
                             ]));
+                        }
+                        else if (i is 22 or 23)
+                        {
+                            window.Width = i == 22 ? 1280 : 860;
+                            window.Height = i == 22 ? 820 : 540;
+                            if (i == 22) HistoryChecks.Demo(window.history);
+                            window.Navigate(5);
+                            if (i == 22) Click(window.Page, "Сравнить серию");
+                            if (!Descendants(window.Page).OfType<TextBlock>().Any(label => label.Text.Contains("Δ") && label.Text.Contains("P99")))
+                                throw new Exception("Missing series");
+                            Console.WriteLine("OK  Six-run series visible");
+                        }
+                        else if (i is 20 or 21)
+                        {
+                            window.Width = i == 20 ? 1280 : 860;
+                            window.Height = i == 20 ? 820 : 540;
+                            window.report = ResourceChecks.Demo();
+                            window.linkedRun = ResourceChecks.RunFor(window.report);
+                            window.Navigate(7);
+                            Click(window.Page, "Выбрать игру");
+                            Click(window.Page, "Вся система");
+                            Click(window.Page, "Выбрать игру");
+                            Click(window.Page, "Cyberpunk 2077");
+                            Click(window.Page, "2 мин");
+                            Console.WriteLine("OK  Direct recording controls with linked resource report");
+                        }
+                        else if (i is 18 or 19)
+                        {
+                            window.Width = i == 18 ? 1280 : 860;
+                            window.Height = i == 18 ? 820 : 540;
+                            window.Navigate(3);
+                            if (i == 18)
+                            {
+                                Click(window.Page, "GPU");
+                                Click(window.Page, "Диск");
+                                Console.WriteLine("OK  GPU and disk sorting");
+                            }
+                            Click(window.Page, "Настроить фон");
+                            await Task.Delay(180);
+                            var heading = Descendants(window.Page).OfType<TextBlock>().Single(t => t.Text == "Фоновые приложения");
+                            double position = heading.TranslatePoint(new Point(), window.Scroll).Y;
+                            if (position < 0 || position > 120) throw new Exception($"Background shortcut at {position}");
+                            Console.WriteLine("OK  Process list opens background rules directly");
+                            var panel = window.Page.Children.OfType<StackPanel>().Single(c => c.Children.Count == 0);
+                            window.RenderBackgroundChoices(panel,
+                            [
+                                new(@"D:\Apps\Video Editor\Editor.exe", 7.3, 965 * 1048576L, true, 6.2),
+                                new(@"D:\Apps\Browser\Browser.exe", 3.8, 518 * 1048576L, true, null),
+                                new(@"D:\Apps\Notes\Notes.exe", .4, 115 * 1048576L, false, null)
+                            ], prefs.For(null), () => throw new Exception("Preview must not commit rules"));
+                            var first = ((DockPanel)((Border)panel.Children[1]).Child).Children.OfType<CheckBox>().Single();
+                            if (first.IsChecked != false) throw new Exception("Preselected a background rule");
+                            first.IsChecked = true;
+                            first.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                            var apply = ((DockPanel)((Border)panel.Children[^1]).Child).Children.OfType<Button>().Single();
+                            if (!apply.IsEnabled || prefs.Common.BackgroundApps.Count > 0) throw new Exception("Selection changed preferences");
+                            window.UpdateLayout();
+                            window.Scroll.ScrollToVerticalOffset(panel.TranslatePoint(new Point(), window.Page).Y - 193);
+                            Console.WriteLine("OK  Background picker requires explicit selection and confirmation");
                         }
                         else window.Navigate(i switch { 8 or 10 => 2, 9 => 7, 11 or 14 or 15 => 8, 12 or 13 => 0, _ => i });
                         if (i == 10) window.Scroll.ScrollToVerticalOffset(660);

@@ -32,15 +32,13 @@ internal static class OptimizationChecks
         check(BackgroundPolicy.Allowed(exe, []) && !BackgroundPolicy.Allowed(exe,[exe]) &&
             !BackgroundPolicy.Allowed(Path.Combine(root,"Discord.exe"),[]) &&
             !BackgroundPolicy.Allowed(Path.Combine(Environment.SystemDirectory,"cmd.exe"),[]), "Guard games, Windows, voice chat");
-        check(BackgroundPolicy.Busy([new(process, 1)], [new(process,3)],6,12).Single() == process &&
-            !BackgroundPolicy.Busy([new(process, 1)], [new(process,1.3)],6,12).Any() &&
-            !BackgroundPolicy.Busy([new(process, 1)], [new(process with { Start = 344 },5)],6,12).Any(), "Background threshold and PID reuse");
+        BackgroundChecks.Run(root, check);
         var priority = new MockPriority();
         var session = new Profile(new MockEffects(), file, new TestPower(), priority);
         session.Lower(process);
         session.Lower(process);
         check(priority.Lowered == 1 && session.Load().Lowered?.Single() == process, "Persist before lowering once");
-        session.ReleaseForeground(process.Pid);
+        session.Release(process);
         check(priority.Lowered == 0 && !session.Exists, "Release foreground application and close priority-only snapshot");
         session.Lower(process);
         priority.Deny = true;
@@ -77,7 +75,7 @@ internal static class OptimizationChecks
     {
         public int Lowered;
         public bool Deny;
-        public void Lower(BackgroundWindow target) => Lowered++;
+        public bool Lower(BackgroundWindow target) { Lowered++; return true; }
         public void Restore(BackgroundWindow target)
         {
             if (Deny) throw new IOException("Test refusal");

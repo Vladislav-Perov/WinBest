@@ -22,7 +22,7 @@ public partial class MainWindow : Window
     string? playing;
     Action<Sample>? update;
     readonly List<double> cpuHistory = [], ramHistory = [];
-    static readonly string[] Titles = ["Главная", "Общий профиль", "Мои игры", "Процессы", "Приложения", "Сравнение FPS", "Настройки Windows", "Диагностика", "Разовая настройка", "Библиотека Steam"];
+    static readonly string[] Titles = ["Главная", "Общий профиль", "Мои игры", "Процессы", "Приложения", "Сравнение FPS", "Настройки Windows", "Диагностика", "Разовая настройка", "Поиск игр"];
 
     public MainWindow() : this(new WindowsEffects(), PreferencesForStart(), Storage.Folder) { }
 
@@ -41,6 +41,7 @@ public partial class MainWindow : Window
         effects = backend;
         prefs = settings;
         preferencesPath = Path.Combine(folder, "preferences.json");
+        LoadHistory();
         tuning = new DriverTuning(nvidia, Path.Combine(folder, "nvidia.json"));
         profile = new Profile(effects, Path.Combine(folder, "session.json"), testPower);
         SetupShell();
@@ -56,6 +57,7 @@ public partial class MainWindow : Window
         stats.Tick += (_, _) => ReadStats();
         games.Tick += (_, _) => CheckGames();
         backgroundTimer.Tick += (_, _) => SampleWindows();
+        focusTimer.Tick += (_, _) => CheckBackgroundFocus();
         Loaded += (_, _) => { Navigate(recoveryNeeded ? 8 : 0); ConfigureWatch(); };
     }
 
@@ -116,7 +118,7 @@ public partial class MainWindow : Window
                 return;
             }
             if (!automatic && !Confirm("До остановки профиля или выхода из WinBest\n\n" +
-                plan.Description + (diagnose ? "\n• Запись нагрузки до 10 минут" : "") + string.Concat(candidates.Select(p => "\n• При нагрузке от 2% снизить приоритет — " + p)) +
+                plan.Description + (diagnose ? "\n• Запись нагрузки до 10 минут" : "") + string.Concat(candidates.Select(p => "\n• " + BackgroundSession.Rule + " — " + p)) +
                 "\n\nИсходные значения будут сохранены. Продолжить?", "Включить игровой профиль?")) return;
             if (!plan.Empty) profile.Apply(plan);
             playing = game;
@@ -163,7 +165,7 @@ public partial class MainWindow : Window
             if (!Confirm(ex.Message + "\nЗакрыть WinBest и повторить восстановление при новом запуске?", "Восстановление не завершено"))
             { args.Cancel = true; locked = false; return; }
         }
-        closed = true; steamCancellation?.Cancel(); stats.Stop(); games.Stop(); backgroundTimer.Stop(); captureCancellation?.Cancel();
+        closed = true; focusTimer.Stop(); pickerCancellation?.Cancel(); libraryCancellation?.Cancel(); stats.Stop(); games.Stop(); backgroundTimer.Stop(); captureCancellation?.Cancel();
     }
 
     void UpdateStatus()
@@ -183,11 +185,14 @@ public partial class MainWindow : Window
         bool changed = page != index;
         if (page == 9 && changed)
         {
-            steamCancellation?.Cancel();
-            selectedSteam.Clear();
-            steamScan = null;
+            libraryCancellation?.Cancel();
+            selectedLibrary.Clear();
+            libraryScan = null;
             pickingExe = null;
         }
+        pickerCancellation?.Cancel();
+        backgroundHeading = null;
+        refreshBackground = null;
         page = index;
         update = null;
         Page.Children.Clear();
@@ -205,7 +210,7 @@ public partial class MainWindow : Window
                 case 6: SettingsPage(); break;
                 case 7: DiagnosticsPage(); break;
                 case 8: BaselinePage(); break;
-                case 9: SteamPage(); break;
+                case 9: LibraryPage(); break;
             }
         }
         catch (Exception ex) { Add(Note("Не удалось открыть раздел. " + ex.Message)); }

@@ -82,7 +82,7 @@ public partial class MainWindow
         if (selected == 0 && index != 0)
         {
             Link("Мои игры", () => ShowGame(null), index == 2 && editingGame == null);
-            Link("Steam", () => OpenSteam(), index == 9);
+            Link("Поиск игр", OpenLibrary, index == 9);
             Link("Общий профиль", () => Navigate(1), index == 1);
         }
         if (selected == 3)

@@ -42,27 +42,30 @@ public sealed class Preferences
     public string[] Watched() => Games.Where(EnabledFor).ToArray();
     public bool CanWatch() => Games.Any(EnabledFor);
     public List<string> Games { get; set; } = [];
-    public Dictionary<string, SteamTitle> Steam { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, GameTitle> Library { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    // Migrate 0.6 on load without rewriting settings until the user next saves.
+    [JsonPropertyName("Steam"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, SteamTitle>? LegacySteam { get; set; }
 
-    internal bool AlreadyAdded(SteamGame game) => Steam.Values.Any(s => s.AppId == game.Title.AppId) ||
+    internal bool AlreadyAdded(LibraryGame game) => Library.Values.Any(s => s.Store == game.Title.Store && s.Id.Equals(game.Title.Id, StringComparison.OrdinalIgnoreCase)) ||
         game.Options.Intersect(Games, StringComparer.OrdinalIgnoreCase).Any();
 
-    internal Preferences WithSteamGames(IEnumerable<(SteamGame Game, string Path)> selection)
+    internal Preferences WithLibraryGames(IEnumerable<(LibraryGame Game, string Path)> selection)
     {
         if (Auto) throw new InvalidOperationException("Сначала отключите автоматику.");
         // Stage a batch separately. Cancelling approval or a failed save must not alter existing rules.
         var next = (Preferences)MemberwiseClone();
         next.Games = [.. Games];
-        next.Steam = new(Steam, StringComparer.OrdinalIgnoreCase);
+        next.Library = new(Library, StringComparer.OrdinalIgnoreCase);
         next.Common = Common.Copy();
         next.Profiles = Profiles.ToDictionary(x => x.Key, x => x.Value.Copy(), StringComparer.OrdinalIgnoreCase);
         foreach (var (game, path) in selection)
         {
             if (next.AlreadyAdded(game)) continue;
-            if (!SteamLibrary.ValidChoice(game, path) || string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Путь к игре изменился. Обновите список Steam.\n" + path);
+            if (!game.Title.Valid() || !GameLibrary.ValidChoice(game, path) || string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Путь к игре изменился. Обновите список игр.\n" + path);
             next.Games.Add(path);
-            next.Steam.Add(path, game.Title);
+            next.Library.Add(path, game.Title);
         }
         next.FilterBackgroundApps();
         return next;
@@ -128,9 +131,18 @@ public sealed class Preferences
             || p.Games.Any(g => !Path.IsPathFullyQualified(g) || !g.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Некорректные данные профиля.");
         p.Profiles = new(p.Profiles, StringComparer.OrdinalIgnoreCase);
-        p.Steam = (p.Steam ?? []).Where(pair => pair.Value is { AppId: > 0, Name.Length: > 0 and <= 256 }
-                && !pair.Value.Name.Any(char.IsControl) && p.Games.Contains(pair.Key, StringComparer.OrdinalIgnoreCase))
-            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        var library = new Dictionary<string, GameTitle>(StringComparer.OrdinalIgnoreCase);
+        var paths = p.Games.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, title) in p.Library ?? [])
+            if (paths.Contains(path) && title?.Valid() == true) library.TryAdd(path, title);
+        foreach (var (path, steam) in p.LegacySteam ?? [])
+        {
+            if (steam == null || !paths.Contains(path)) continue;
+            var title = new GameTitle(GameTitle.Steam, steam.AppId.ToString(), steam.Name);
+            if (title.Valid()) library.TryAdd(path, title);
+        }
+        p.Library = library;
+        p.LegacySteam = null;
         p.FilterBackgroundApps();
         if (p.Watched().Length == 0) p.Auto = false;
         return p;

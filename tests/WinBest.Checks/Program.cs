@@ -2,12 +2,65 @@ using WinBest;
 using System.IO;
 using System.Diagnostics;
 
+if (args is ["--cyberpunk", var gamePath])
+{
+    await CyberpunkTrial.Record(gamePath);
+    return;
+}
+
+if (args.Contains("--replay"))
+{
+    var replayed = await AutoFrames.Collect(1268, "dwm.exe", 10, false, default, () => { }, args[^1]);
+    Check(replayed.Runs is [{ Count: 199, FirstCounter: > 0, ProcessId: 1268, Skipped: 0 }],
+        "PresentMon 2.6.1 ETL replay via private pipe, PID, QPC and all 199 frames");
+    return;
+}
+
+if (args.Contains("--resources"))
+{
+    if (AutoFrames.Installed)
+    {
+        var probe = await AutoFrames.Collect(Environment.ProcessId, Environment.ProcessPath!, 1, false, default, () => { });
+        Console.WriteLine($"Live PresentMon probe: {probe.Message ?? "OK"}");
+    }
+    using var device = new DeviceCounters();
+    var disk = new DiskCounters();
+    var before = disk.Read();
+    var key = before?.Keys.FirstOrDefault(k => k.Item1 == Environment.ProcessId);
+    using var file = new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+        FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough | FileOptions.DeleteOnClose);
+    file.Write(new byte[4 * 1024 * 1024]);
+    file.Flush(true);
+    await Task.Delay(1050);
+    var after = disk.Read();
+    var sample = device.Sample();
+    Console.WriteLine($"Disk records {before?.Count}, GPU active {sample.Engines?.Count}, latency {sample.DiskMs:F3} ms");
+    if (key is { Item1: > 0 } id && after != null)
+        Check(after[id].Written - before![id].Written >= 4 * 1024 * 1024, "Write-through disk counters track a temporary file");
+    Console.WriteLine($"Logical processors {device.Cores.Count} of {Environment.ProcessorCount}");
+    if (device.Cores.Count > 0) Check(device.Cores.All(p => p.Value is >= 0 and <= 100), "Per-processor counters");
+    if (sample.Engines != null)
+        Check(sample.Engines.All(e => e.Percent is > 0 and <= 100), "GPU Engine instances are valid");
+    using var self = Process.GetCurrentProcess();
+    var initialCpu = self.TotalProcessorTime;
+    var elapsed = Stopwatch.StartNew();
+    var live = await Capture.Run("probe", false, 10, null, default);
+    self.Refresh();
+    var cost = (self.TotalProcessorTime - initialCpu).TotalSeconds / elapsed.Elapsed.TotalSeconds / Environment.ProcessorCount;
+    var readings = live.Points.Select(p => p.Activity).OfType<ProcessActivity>().ToArray();
+    Console.WriteLine($"Samples {readings.Length}, CPU {cost:P3}, GPU {readings.Count(a => a.HasGpu)}, disk {readings.Count(a => a.HasDisk)}, rows {readings.Sum(a => a.Rows.Length)}");
+    Check(readings.Length >= 8, "Sustained resource capture");
+    if (key is { Item1: > 0 } && after != null)
+        Check(readings.Any(a => a.HasDisk), "Disk counters match PID and process creation time");
+    return;
+}
+
 if (args.Contains("--test-window"))
 {
     var child = new Thread(() =>
     {
         var w = new System.Windows.Window { Title = "WinBest priority test", Left = -5000, Top = 0, ShowActivated = false, Width = 100, Height = 100 };
-        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(35) };
         timer.Tick += (_,_) => w.Close();
         timer.Start();
         new System.Windows.Application().Run(w);
@@ -27,27 +80,37 @@ if (args.Contains("--priority"))
             { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden })!;
         try
         {
-            for (int i = 0; i < 60 && helper.MainWindowHandle == 0; i++) { Thread.Sleep(100); helper.Refresh(); }
+            for (int i = 0; i < 50 && helper.MainWindowHandle == 0; i++) { Thread.Sleep(100); helper.Refresh(); }
+            await Task.Delay(1000);
+            helper.Refresh();
+            if (helper.MainWindowHandle == 0) throw new Exception("Test window did not start");
+            helper.PriorityClass = ProcessPriorityClass.Normal;
             var target = BackgroundPolicy.Scan([helperExe]).Single(x => x.Target.Pid == helper.Id).Target;
+            var measured = await BackgroundPicker.Measure([], null, default);
+            Check(measured.Any(row => row.Path.Equals(helperExe, StringComparison.OrdinalIgnoreCase)),
+                "Real six-second picker discovers the owned window");
             var policy = new BackgroundPolicy();
-            policy.Lower(target); helper.Refresh();
+            Check(policy.Lower(target), "Test process accepted a change"); helper.Refresh();
             Check(helper.PriorityClass == ProcessPriorityClass.BelowNormal, "Real priority change on owned test window");
+            Check(BackgroundPolicy.Scan([helperExe]).Any(row => row.Target == target && row.Priority == ProcessPriorityClass.BelowNormal),
+                "Lowered window remains visible to next CPU sample");
+            Check(!policy.Lower(target), "Never claim an already reduced priority");
             policy.Restore(target); helper.Refresh();
             Check(helper.PriorityClass == ProcessPriorityClass.Normal, "Real priority rollback on owned test window");
         }
-        finally { if (!helper.HasExited) { helper.CloseMainWindow(); helper.WaitForExit(17000); } }
+        finally { if (!helper.HasExited) { helper.Refresh(); helper.CloseMainWindow(); helper.WaitForExit(38000); } }
     }
     finally { File.Delete(helperExe); }
     return;
 }
 
-if (args.Contains("--steam"))
+if (args.Contains("--steam") || args.Contains("--library"))
 {
     var timer = Stopwatch.StartNew();
-    var scan = SteamLibrary.Scan(SteamLibrary.Locate());
+    var scan = args.Contains("--library") ? GameLibrary.Scan(default) : SteamLibrary.Scan(SteamLibrary.Locate());
     Console.WriteLine($"Libraries {scan.Libraries}   Games {scan.Games.Length}   Ignored {scan.Ignored}   Missing {scan.Missing}   Errors {scan.Errors}   {timer.ElapsedMilliseconds} ms");
     foreach (var item in scan.Games)
-        Console.WriteLine($"{item.Title.AppId}  {item.Title.Name}  →  {Path.GetFileName(item.Suggested) ?? "?"}  ({string.Join(", ", item.Options.Select(Path.GetFileName))})");
+        Console.WriteLine($"{item.Title.Store} {item.Title.Id}  {item.Title.Name}  →  {Path.GetFileName(item.Suggested) ?? "?"}  ({string.Join(", ", item.Options.Select(Path.GetFileName))})");
     return;
 }
 
@@ -68,11 +131,14 @@ static bool Throws(Action task)
     catch (Exception) { return true; }
 }
 
-if (args.Contains("--session") || args.Contains("--screens") || args.Contains("--measure") || args.Contains("--steam-ui")) { Preview.Run(args); return; }
+if (args.Contains("--session") || args.Contains("--screens") || args.Contains("--measure") || args.Contains("--steam-ui") || args.Contains("--library-ui")) { Preview.Run(args); return; }
 var dir = Directory.CreateTempSubdirectory("WinBest-");
 OptimizationChecks.Run(dir.FullName, Check);
 SharedProfileChecks.Run(dir.FullName, Check);
 SteamChecks.Run(dir.FullName, Check);
+StoreChecks.Run(dir.FullName, Check);
+ResourceChecks.Run(dir.FullName, Check);
+HistoryChecks.Run(dir.FullName, Check);
 var path = Path.Combine(dir.FullName, "backup.json");
 var watch = new GameWatch();
 var now = DateTimeOffset.UtcNow;

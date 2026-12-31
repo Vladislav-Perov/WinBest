@@ -1,19 +1,15 @@
 using Microsoft.Win32;
 using System.IO;
+using static WinBest.GameLibrary;
 
 namespace WinBest;
 
 public sealed record SteamTitle(uint AppId, string Name);
-internal sealed record SteamGame(SteamTitle Title, string Folder, string[] Options, string? Suggested);
-internal sealed record SteamScan(int Libraries, int Ignored, int Missing, int Errors, SteamGame[] Games);
 
 internal static class SteamLibrary
 {
     static readonly StringComparer CI = StringComparer.OrdinalIgnoreCase;
     static readonly HashSet<uint> NonGames = [228980, 431960, 629520, 1905180];
-    internal static bool Unreadable(Exception e) => e is IOException or InvalidDataException or UnauthorizedAccessException
-        or ArgumentException or NotSupportedException or System.Security.SecurityException;
-
     internal static string? Locate()
     {
         foreach (var (key, name) in new[]
@@ -34,10 +30,7 @@ internal static class SteamLibrary
         return Directory.Exists(standard) ? standard : null;
     }
 
-    static bool Local(string path) => Path.IsPathFullyQualified(path) && char.IsAsciiLetter(path[0]) && path[1] == ':'
-        && new DriveInfo(path[..3]).DriveType is DriveType.Fixed or DriveType.Removable;
-
-    internal static SteamScan Scan(string? root, CancellationToken token = default)
+    internal static LibraryScan Scan(string? root, CancellationToken token = default)
     {
         if (root == null || !Local(root)) return new(0, 0, 0, 0, []);
         int errors = 0, missing = 0, ignored = 0, libraries = 0;
@@ -95,7 +88,7 @@ internal static class SteamLibrary
         }
 
         var metadata = SteamMetadata.Read(root, installed.Select(x => x.Title.AppId).ToHashSet(), token);
-        var games = new List<SteamGame>();
+        var games = new List<LibraryGame>();
         foreach (var (title, folder) in installed)
         {
             token.ThrowIfCancellationRequested();
@@ -106,81 +99,16 @@ internal static class SteamLibrary
             {
                 var files = Executables(folder, token);
                 if (files.Length == 0) { missing++; continue; }
-                games.Add(new(title, folder, files, Suggest(title, folder, files, meta)));
+                var game = new GameTitle(GameTitle.Steam, title.AppId.ToString(), title.Name);
+                string? suggested = title.AppId == 1091500
+                    ? files.FirstOrDefault(f => CI.Equals(Path.GetRelativePath(folder, f), @"bin\x64\Cyberpunk2077.exe"))
+                    : Suggest(files, files.Where(f => meta?.Executables.Contains(Path.GetRelativePath(folder, f), CI) == true));
+                games.Add(new(game, folder, files, suggested));
             }
             catch (Exception e) when (Unreadable(e)) { errors++; }
         }
-        return new(libraries, ignored, missing, errors, games.DistinctBy(g => g.Title.AppId)
+        return new(libraries, ignored, missing, errors, games.DistinctBy(g => g.Title.Id)
             .OrderBy(g => g.Title.Name, CI).ToArray());
     }
 
-    static readonly HashSet<string> ExcludeFolders = new(CI)
-    {
-        "redist", "_commonredist", "directx", "engine", "tools", "support", "installer", "crashreporter",
-        "easyanticheat", "battleye", "plugins", "mods", "content", "extras", "prereqs", "thirdparty"
-    };
-    static readonly string[] ExcludeNames =
-    [
-        "launcher", "launchhelper", "updater", "setup", "unins", "install", "redist", "crash", "errorreport",
-        "dedicated", "server", "anticheat", "battleye", "unitycrash", "service", "helper", "diagnostic",
-        "vc_redist", "dotnetfx", "dxweb", "editor", "bootstrapper", "prereq", "dowser", "steamclient"
-    ];
-
-    static string[] Executables(string folder, CancellationToken token)
-    {
-        var found = new List<string>();
-        var pending = new Queue<(string Path, int Depth)>();
-        pending.Enqueue((folder, 0));
-        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        int visited = 0;
-        while (pending.TryDequeue(out var current) && ++visited <= 180)
-        {
-            token.ThrowIfCancellationRequested();
-            foreach (var file in Directory.EnumerateFiles(current.Path, "*.exe", options))
-            {
-                string name = Path.GetFileNameWithoutExtension(file);
-                if (name.Length == 0 || !CI.Equals(Path.GetExtension(file), ".exe") ||
-                    ExcludeNames.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)) ||
-                    CI.Equals(name,"steam") || CI.Equals(name,"start_protected_game")) continue;
-                found.Add(file);
-                if (found.Count >= 100) return found.ToArray();
-            }
-            if (current.Depth == 4) continue;
-            foreach (var dir in Directory.EnumerateDirectories(current.Path, "*", options))
-            {
-                var name = Path.GetFileName(dir);
-                if (ExcludeFolders.Contains(name) || name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase)) continue;
-                pending.Enqueue((dir, current.Depth + 1));
-                if (pending.Count >= 180) break;
-            }
-        }
-        return found.Order(CI).ToArray();
-    }
-
-    internal static string? Suggest(SteamTitle title, string folder, string[] files, SteamMetadata? info)
-    {
-        if (title.AppId == 1091500)
-            return files.FirstOrDefault(f => CI.Equals(Path.GetRelativePath(folder, f), @"bin\x64\Cyberpunk2077.exe"));
-        if (info == null) return null;
-        // Unreal's top-level executable frequently hands off to a separate process.
-        if (files.Length > 1 && files.Any(f => f.EndsWith("-Shipping.exe", StringComparison.OrdinalIgnoreCase))) return null;
-        var direct = files.Where(f => info.Executables.Contains(Path.GetRelativePath(folder, f), CI)).ToArray();
-        return direct.Length == 1 ? direct[0] : null;
-    }
-
-    internal static bool ValidChoice(SteamGame game, string path)
-    {
-        if (!game.Options.Contains(path, CI) || !File.Exists(path) || !CI.Equals(Path.GetExtension(path), ".exe")) return false;
-        string folder = Path.GetFullPath(game.Folder);
-        string relative = Path.GetRelativePath(folder, path);
-        if (Path.IsPathRooted(relative) || relative.StartsWith(@"..\", StringComparison.Ordinal)) return false;
-        string check = folder;
-        if (File.GetAttributes(check).HasFlag(FileAttributes.ReparsePoint)) return false;
-        foreach (var part in relative.Split('\\'))
-        {
-            check = Path.Combine(check, part);
-            if (File.GetAttributes(check).HasFlag(FileAttributes.ReparsePoint)) return false;
-        }
-        return true;
-    }
 }

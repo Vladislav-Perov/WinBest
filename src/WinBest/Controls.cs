@@ -45,7 +45,7 @@ public partial class MainWindow
         Background = BrushOf("Panel"), BorderBrush = BrushOf("Line"), BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(18), Padding = new Thickness(pad), Margin = new Thickness(0, 0, 0, bottom), Child = element
     };
-    void Section(string title, string? action = null, Action? click = null)
+    DockPanel Section(string title, string? action = null, Action? click = null)
     {
         var box = new DockPanel { Margin = new Thickness(0, 10, 0, 13) };
         if (action != null && click != null)
@@ -61,8 +61,11 @@ public partial class MainWindow
         }
         box.Children.Add(LabelText(title, 19, "Text", true));
         Add(box);
+        return box;
     }
     DockPanel Row(string title, string detail, FrameworkElement? control = null, string? icon = null)
+        => Row(LabelText(title, 15, "Text", true), detail, control, icon);
+    DockPanel Row(TextBlock name, string detail, FrameworkElement? control = null, string? icon = null)
     {
         var panel = new DockPanel();
         if (control != null)
@@ -77,8 +80,7 @@ public partial class MainWindow
             panel.Children.Add(tile);
         }
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var name = LabelText(title, 15, "Text", true);
-        name.ToolTip = title;
+        name.ToolTip = name.Text;
         labels.Children.Add(name);
         if (!string.IsNullOrEmpty(detail))
         {

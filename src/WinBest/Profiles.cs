@@ -154,26 +154,42 @@ public sealed class Profile(IEffects effects, string path, IPowerMode? powerMode
         }
     }
 
-    public void Lower(BackgroundWindow target)
+    public bool Lower(BackgroundWindow target)
     {
         if (!allowPriorities) throw new InvalidOperationException("Правила фона действуют только во время игры.");
         var exists = Exists;
         var original = exists ? Load() : new Snapshot(DateTimeOffset.Now, [], true);
         var changed = original.Lowered ?? [];
-        if (changed.Contains(target)) return;
+        if (changed.Contains(target)) return false;
         Storage.Save(path, original with { Lowered = [..changed, target] }, exists);
-        windows.Lower(target);
+        if (windows.Lower(target)) return true;
+        // The target may have gained focus or changed priority since the sample. We don't own that change.
+        if (exists) Storage.Save(path, original);
+        else File.Delete(path);
+        return false;
     }
 
-    public void ReleaseForeground(int pid)
+    public void Release(BackgroundWindow target)
     {
-        if (!Exists || pid <= 0) return;
+        if (!Exists) return;
         var saved = Load();
-        if (saved.Lowered?.FirstOrDefault(w => w.Pid == pid) is not { } target) return;
+        if (saved.Lowered == null || !saved.Lowered.Contains(target)) return;
         windows.Restore(target);
         var remaining = saved.Lowered.Where(w => w != target).ToArray();
         if (remaining.Length == 0 && saved.PreviousAC == null && saved.Disabled.Length == 0) File.Delete(path);
         else Storage.Save(path, saved with { Lowered = remaining });
+    }
+
+    internal void ReleasePriorities()
+    {
+        if (!Exists) return;
+        List<string> errors = [];
+        foreach (var target in Load().Lowered ?? [])
+        {
+            try { Release(target); }
+            catch (Exception ex) { errors.Add(ex.Message); }
+        }
+        if (errors.Count != 0) throw new InvalidOperationException(string.Join("\n", errors));
     }
 
     public void Restore()

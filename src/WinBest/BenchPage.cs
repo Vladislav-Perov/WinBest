@@ -56,7 +56,8 @@ public partial class MainWindow
                 })), 12));
             return;
         }
-        Add(Note("Загрузите два файла frames.csv из бенчмарка Cyberpunk 2077 или две записи PresentMon. Если в CSV несколько цепочек кадров, выберите одну."));
+        HistoryPanel();
+        Section("Сравнение двух прогонов");
         Border Slot(int i)
         {
             var s = results[i];
@@ -102,7 +103,7 @@ public partial class MainWindow
             if (results[i] is { } run)
             {
                 Section(i == 0 ? "Просадки до изменений" : "Просадки после изменений");
-                ShowAnalysis(run, comparisons[i] ?? report);
+                ShowAnalysis(run, run.Source == "История" ? null : comparisons[i] ?? report);
             }
         Section("Бенчмарк Cyberpunk 2077", "Обновить  ↻", () => Navigate(5));
         try

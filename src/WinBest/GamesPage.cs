@@ -10,7 +10,7 @@ public partial class MainWindow
     internal string? editingGame;
     string? detectedCyberpunk;
     bool Editable => !active && !Pending && !prefs.Auto;
-    string GameName(string path) => prefs.Steam.TryGetValue(path, out var entry) ? entry.Name : Cyberpunk.IsGame(path) ? "Cyberpunk 2077" : Path.GetFileNameWithoutExtension(path);
+    string GameName(string path) => prefs.Library.TryGetValue(path, out var entry) ? entry.Name : Cyberpunk.IsGame(path) ? "Cyberpunk 2077" : Path.GetFileNameWithoutExtension(path);
     void ShowGame(string? path)
     {
         if (path != null && prefs.Games.Contains(path) && prefs.SelectedGame != path)
@@ -42,7 +42,7 @@ public partial class MainWindow
         {
             if (on)
             {
-                if (prefs.Games.Count == 0) { OpenSteam(); return; }
+                if (prefs.Games.Count == 0) { OpenLibrary(); return; }
                 if (!prefs.CanWatch() || !ApproveAutomation(prefs)) { Navigate(page); return; }
             }
             suspended = false;
@@ -63,8 +63,8 @@ public partial class MainWindow
         else if (prefs.Auto) Add(Note("Для редактирования выключите автоматический режим."));
         else if (prefs.Games.Count > 0 && prefs.Watched().Length == 0) Add(Note("Для запуска выберите диагностику, питание, эффекты или фоновые приложения хотя бы в одном профиле."));
 
-        var steam = Btn("Найти игры", () => OpenSteam(), true);
-        Add(Card(Row("Библиотека Steam", "Найти игры на всех дисках Steam и добавить сразу несколько в общий профиль.", steam, "\uE7FC")));
+        var discover = Btn("Найти игры", OpenLibrary, true);
+        Add(Card(Row("Поиск игр", "Добавьте игры из Steam, Epic Games и GOG в общий профиль.", discover, "\uE7FC")));
         Section("Список игр", Editable ? "+   Добавить игру" : null, () =>
         {
             var dialog = new OpenFileDialog { Filter = "Приложения (*.exe)|*.exe", Multiselect = true };
@@ -80,7 +80,7 @@ public partial class MainWindow
             var remove = Btn("Убрать", () =>
             {
                 if (!Confirm("Убрать из списка и удалить настройки WinBest для " + path + "? Файлы игры сохранятся.", "Удаление профиля")) return;
-                prefs.Games.Remove(path); prefs.Profiles.Remove(path); prefs.Steam.Remove(path);
+                prefs.Games.Remove(path); prefs.Profiles.Remove(path); prefs.Library.Remove(path);
                 if (prefs.SelectedGame == path) prefs.SelectedGame = null;
                 Save(); Navigate(2);
             });
@@ -92,12 +92,13 @@ public partial class MainWindow
                 if (captureCancellation == null) { diagnosticGame = path; diagnosticSelectionMade = true; }
                 Navigate(0);
             });
-            bool missing = prefs.Steam.ContainsKey(path) && !File.Exists(path);
+            bool missing = prefs.Library.ContainsKey(path) && !File.Exists(path);
             home.IsEnabled = !active && !missing;
             string detail = missing ? "EXE недоступен. Подключите диск или уберите запись и заново добавьте игру." :
                 (prefs.Profiles.ContainsKey(path) ? "Есть исключения" : "Общий профиль") +
                 $"   ·   Эффекты {info.Effects.Count}" + (info.BoostAC ? "   ·   Питание от сети" : "");
-            Add(Card(Row(GameName(path), path + "\n" + detail, Horizontal(home, open, remove), "\uE7FC")));
+            var label = prefs.Library.TryGetValue(path, out var entry) ? $"{entry.Name}   ·   {entry.Store}" : GameName(path);
+            Add(Card(Row(label, path + "\n" + detail, Horizontal(home, open, remove), "\uE7FC")));
         }
         Add(Note("Если Windows запрещает чтение пути процесса, используйте ручной режим. Программа не добавляет себя в автозагрузку."));
     }
@@ -129,7 +130,7 @@ public partial class MainWindow
             try { Add(Card(Row("Cyberpunk 2077", string.Join("\n", Cyberpunk.Describe()), Settings("display-advancedgraphics", "GPU  ↗")))); }
             catch (Exception ex) { Add(Note("Настройки игры не удалось прочитать. " + ex.Message)); }
         }
-        Add(Card(Row("Записать нагрузку", "Запустите запись перед прохождением одинаковой сцены.", Btn("Диагностика  →", () => { if (captureCancellation == null) diagnosticGame = game; Navigate(7); }))));
+        Add(Card(Row("Записать нагрузку", "Запустите запись перед прохождением одинаковой сцены.", Btn("Диагностика  →", () => { if (captureCancellation == null) { diagnosticGame = game; diagnosticSelectionMade = true; } Navigate(7); }))));
         NvidiaPanel(game);
         ProfileExtras(game, item);
     }

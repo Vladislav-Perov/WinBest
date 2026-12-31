@@ -56,10 +56,15 @@ internal sealed class NvidiaMonitor : IDisposable
     }
 }
 
-public record Reading(double Seconds, Sample System, GpuData? Gpu, bool Ac, CpuGroup? Leader = null);
+public record Reading(double Seconds, Sample System, GpuData? Gpu, bool Ac, CpuGroup? Leader = null)
+{
+    internal Dictionary<string,double> Cores { get; init; } = [];
+    internal ProcessActivity? Activity { get; init; }
+}
 public record CpuGroup(string Name, double Percent);
 public record Capture(string Label, bool Smooth, string Adapter, DateTimeOffset Start, Reading[] Points, CpuGroup[] OtherProcesses)
 {
+    internal string Session { get; init; } = "Ручной замер";
     public string? GameExe { get; init; }
     public double CounterStart { get; init; }
     public static CpuGroup[] Leaders(IEnumerable<TaskRow> tasks, string? gameExe) =>
@@ -70,25 +75,26 @@ public record Capture(string Label, bool Smooth, string Adapter, DateTimeOffset 
         .Where(x => x.Percent >= .5).OrderByDescending(x => x.Percent).Take(5).ToArray();
 
     public static async Task<Capture> Run(string label, bool smooth, int duration, IProgress<Reading>? progress, CancellationToken token,
-        string? gameExe = null, bool finishOnBenchmark = false)
+        string? gameExe = null, bool finishOnBenchmark = false, Action<Reading>? observe = null)
     {
         using var gpu = new NvidiaMonitor();
         var finish = PcMonitor.StartCpuSample();
         var monitor = new PcMonitor();
         monitor.Read();
         List<Reading> points = [];
+        using var tracker = new ProcessTracker(gameExe);
         var start = DateTimeOffset.Now;
         var counter = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         var clock = Stopwatch.StartNew();
-        var tracker = new CpuTracker(gameExe);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
             while (await timer.WaitForNextTickAsync(token))
             {
                 var elapsed = clock.Elapsed.TotalSeconds;
-                var point = new Reading(elapsed, monitor.Read(), gpu.Read(), PcMonitor.OnAC, tracker.Sample(elapsed));
+                var point = new Reading(elapsed, monitor.Read(), gpu.Read(), PcMonitor.OnAC, tracker.Sample(elapsed)) { Activity = tracker.Activity, Cores = tracker.Cores };
                 points.Add(point);
+                observe?.Invoke(point);
                 progress?.Report(point);
                 if (finishOnBenchmark && Cyberpunk.IsGame(gameExe) && points.Count % 4 == 0)
                 {
@@ -132,8 +138,13 @@ public record Capture(string Label, bool Smooth, string Adapter, DateTimeOffset 
     public void Export(string path)
     {
         using var writer = new StreamWriter(path, false, new UTF8Encoding(true));
-        writer.WriteLine("timestamp,elapsed_s,cpu_pct,ram_pct,ram_used_gib,ac_confirmed,gpu_pct,vram_mib,vram_total_mib,gpu_temp_c,gpu_mhz");
+        var cores = Points.SelectMany(p => p.Cores.Keys).Distinct().Order().ToArray();
+        writer.WriteLine("timestamp,elapsed_s,cpu_pct,ram_pct,ram_used_gib,ac_confirmed,gpu_pct,vram_mib,vram_total_mib,gpu_temp_c,gpu_mhz" + string.Concat(cores.Select(id => ",cpu_" + id.Replace('/', '_') + "_pct")));
         foreach (var p in Points)
-            writer.WriteLine(FormattableString.Invariant($"{Start.AddSeconds(p.Seconds):O},{p.Seconds:F3},{p.System.Cpu:F2},{p.System.Ram:F2},{p.System.Used:F3},{p.Ac},{p.Gpu?.Load},{p.Gpu?.Used:F1},{p.Gpu?.Total:F1},{p.Gpu?.Temperature},{p.Gpu?.Clock}"));
+        {
+            writer.Write(FormattableString.Invariant($"{Start.AddSeconds(p.Seconds):O},{p.Seconds:F3},{p.System.Cpu:F2},{p.System.Ram:F2},{p.System.Used:F3},{p.Ac},{p.Gpu?.Load},{p.Gpu?.Used:F1},{p.Gpu?.Total:F1},{p.Gpu?.Temperature},{p.Gpu?.Clock}"));
+            foreach (var id in cores) writer.Write(p.Cores.TryGetValue(id, out var value) ? FormattableString.Invariant($",{value:F2}") : ",");
+            writer.WriteLine();
+        }
     }
 }

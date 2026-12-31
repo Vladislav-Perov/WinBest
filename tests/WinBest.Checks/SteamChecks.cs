@@ -55,47 +55,46 @@ internal static class SteamChecks
         var scan = SteamLibrary.Scan(steam);
         check(scan.Libraries == 2 && scan.Games.Length == 3 && scan.Errors == 3 && scan.Missing == 2 && scan.Ignored == 1,
             "Steam finds multiple roots, skips incomplete, malformed and unsafe entries");
-        var cp = scan.Games.Single(s => s.Title.AppId == 1091500);
-        var game = scan.Games.Single(s => s.Title.AppId == 101);
-        var ambiguous = scan.Games.Single(s => s.Title.AppId == 200);
+        var cp = scan.Games.Single(s => s.Title.Id == "1091500");
+        var game = scan.Games.Single(s => s.Title.Id == "101");
+        var ambiguous = scan.Games.Single(s => s.Title.Id == "200");
         check(cp.Options.Single() == cyber && cp.Suggested == cyber && game.Options.Single() == racer &&
             game.Suggested == null && game.Title.Name == "Гонки", "Only actual game paths and no guessing without cache");
-        check(ambiguous.Suggested == null && SteamLibrary.Suggest(ambiguous.Title, ambiguous.Folder, ambiguous.Options,
-            new("Game", ["Double.exe"])) == null, "Ask before choosing a shipping binary or wrapper");
+        check(ambiguous.Suggested == null && GameLibrary.Suggest(ambiguous.Options, [ambiguous.Options[0]]) == null, "Ask before choosing a shipping binary or wrapper");
         File.WriteAllText(vdf, "\"libraryfolders\" { \"1\" \"" + escaped + "\" }");
         check(SteamLibrary.Scan(steam).Libraries == 2, "Legacy Steam folders");
         var cache = Directory.CreateDirectory(Path.Combine(steam, "appcache", "appinfo"));
         WriteCache(Path.Combine(cache.FullName, "appinfo_01.vdf"), 101, "Game", "Race.exe");
         File.WriteAllBytes(Path.Combine(cache.FullName, "appinfo_ff.vdf"), new byte[44]);
-        check(SteamLibrary.Scan(steam).Games.Single(g => g.Title.AppId == 101).Suggested == racer,
+        check(SteamLibrary.Scan(steam).Games.Single(g => g.Title.Id == "101").Suggested == racer,
             "Steam metadata chooses a local launch EXE");
         string shard = Path.Combine(cache.FullName, "appinfo_01.vdf");
         var bytes = File.ReadAllBytes(shard);
         bytes[^2] = 0xff;
         File.WriteAllBytes(shard, bytes);
-        check(SteamLibrary.Scan(steam).Games.Single(g => g.Title.AppId == 101).Suggested == null,
+        check(SteamLibrary.Scan(steam).Games.Single(g => g.Title.Id == "101").Suggested == null,
             "Incomplete Steam metadata does not preselect a game");
         WriteCache(Path.Combine(cache.FullName, "appinfo_01.vdf"), 101, "Application", "Race.exe");
         check(SteamLibrary.Scan(steam).Ignored == 2, "Skip non-game applications identified by Steam");
 
         var prefs = new Preferences { Common = new() { Effects = ["window"], BackgroundApps = [racer] } };
-        var staged = prefs.WithSteamGames([(cp,cyber), (game,racer), (cp,cyber)]);
-        check(staged.Games.Count == 2 && staged.Steam.Count == 2 && staged.Watched().Contains(cyber) &&
+        var staged = prefs.WithLibraryGames([(cp,cyber), (game,racer), (cp,cyber)]);
+        check(staged.Games.Count == 2 && staged.Library.Count == 2 && staged.Watched().Contains(cyber) &&
             staged.Common.BackgroundApps.Count == 0 && prefs.Games.Count == 0 && prefs.Common.BackgroundApps.Count == 1,
             "Steam import stages changes, de-duplicates and protects games from background rules");
         string file = Path.Combine(temp, "steam-test.json");
         Storage.Save(file, staged);
         var saved = Preferences.Load(file);
-        check(saved.Steam[racer.ToUpperInvariant()].Name == "Гонки" && saved.AlreadyAdded(cp) &&
+        check(saved.Library[racer.ToUpperInvariant()].Name == "Гонки" && saved.AlreadyAdded(cp) &&
             saved.For(cyber).Effects.SequenceEqual(["window"]), "Steam metadata and inherited profile survive restart");
         File.Delete(file);
         File.Delete(racer);
-        check(!SteamLibrary.ValidChoice(game, racer) && !SteamLibrary.ValidChoice(cp, ambiguous.Options.First()),
+        check(!GameLibrary.ValidChoice(game, racer) && !GameLibrary.ValidChoice(cp, ambiguous.Options.First()),
             "Reject missing or unrelated EXEs at import");
         bool rejected = false;
-        try { prefs.WithSteamGames([(cp,cyber), (game,racer)]); }
+        try { prefs.WithLibraryGames([(cp,cyber), (game,racer)]); }
         catch (InvalidOperationException) { rejected = true; }
-        check(rejected && prefs.Games.Count == 0 && prefs.Steam.Count == 0 && prefs.Common.BackgroundApps.Count == 1,
+        check(rejected && prefs.Games.Count == 0 && prefs.Library.Count == 0 && prefs.Common.BackgroundApps.Count == 1,
             "A missing EXE rejects the entire Steam batch");
         using var cts = new CancellationTokenSource();
         cts.Cancel();

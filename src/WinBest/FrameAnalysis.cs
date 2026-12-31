@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 namespace WinBest;
 
 // Sample cumulative process times without requesting process memory access.
-internal sealed class CpuTracker
+internal sealed class ProcessTracker : IDisposable
 {
     [DllImport("kernel32.dll")] static extern SafeProcessHandle OpenProcess(int access, bool inherit, int id);
     [DllImport("kernel32.dll")] static extern bool GetProcessTimes(SafeProcessHandle p, out long born, out long exit, out long kernel, out long user);
@@ -14,12 +14,32 @@ internal sealed class CpuTracker
     readonly int[] ids = new int[4096];
     readonly char[] chars = new char[1024];
     readonly string? game;
+    readonly DeviceCounters devices = new();
+    readonly DiskCounters disks = new();
+    Dictionary<(int, long), DiskBytes>? previousDisk;
+    internal ProcessActivity? Activity { get; private set; }
+    internal Dictionary<string,double> Cores => devices.Cores;
+    internal int Parent(int pid, long start) => previousDisk?.GetValueOrDefault((pid, start)).Parent ?? 0;
+    public void Dispose() => devices.Dispose();
     Dictionary<(int,long),long> previous = [];
+    readonly HashSet<(int, long)> gameInstances = [];
     double last;
-    public CpuTracker(string? path) { game = Path.GetFileNameWithoutExtension(path); Sample(0); }
-    public CpuGroup? Sample(double now)
+    public ProcessTracker(string? path) { game = path; Sample(0); }
+    public CpuGroup? Sample(double now, double maxInterval = 2)
     {
-        if (!PcMonitor.EnumProcesses(ids, ids.Length * 4, out int bytes)) return null;
+        Activity = null;
+        var disk = disks.Read();
+        var (engines, latency) = now == 0 ? (null, null) : devices.Sample();
+        var gpuPids = engines?.Select(e => e.Pid).ToHashSet();
+        Dictionary<int, AppUsage> apps = [];
+        bool diskAvailable = false;
+        if (!PcMonitor.EnumProcesses(ids, ids.Length * 4, out int bytes))
+        {
+            previous.Clear();
+            previousDisk = null;
+            last = now;
+            return null;
+        }
         var current = new Dictionary<(int,long),long>();
         CpuGroup? best = null;
         for (int i = 0; i < bytes/4; i++)
@@ -29,14 +49,36 @@ internal sealed class CpuTracker
             using var p = OpenProcess(0x1000, false, id);
             if (p.IsInvalid || !GetProcessTimes(p, out var created, out _, out var kernel, out var user)) continue;
             current[(id,created)] = kernel + user;
-            if (now <= last || !previous.TryGetValue((id,created), out long old)) continue;
+            var key = (id, created);
+            if (now <= last || !previous.TryGetValue(key, out long old))
+            {
+                if (game != null)
+                {
+                    int size = chars.Length;
+                    if (QueryFullProcessImageName(p, 0, chars, ref size) &&
+                        chars.AsSpan(0, size).Equals(game.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                        gameInstances.Add(key);
+                }
+                continue;
+            }
             double percent = 100d * (kernel + user - old) / TimeSpan.TicksPerSecond / (now - last) / Environment.ProcessorCount;
-            if (percent <= (best?.Percent ?? 1)) continue;
+            (double? read, double? write) = (null, null);
+            if (previousDisk != null && disk != null && previousDisk.TryGetValue(key, out var a) && disk.TryGetValue(key, out var b))
+                (read, write) = ProcessActivity.Rates(a, b, now - last, maxInterval);
+            diskAvailable |= read.HasValue;
+            if (percent <= (best?.Percent ?? 1) && !(read > 0 || write > 0) && gpuPids?.Contains(id) != true && !gameInstances.Contains(key)) continue;
             int length = chars.Length;
             if (!QueryFullProcessImageName(p, 0, chars, ref length)) continue;
-            string name = Path.GetFileNameWithoutExtension(new string(chars,0,length));
-            if (!string.Equals(name, game, StringComparison.OrdinalIgnoreCase)) best = new(name, percent);
+            string full = new(chars, 0, length);
+            string name = Path.GetFileNameWithoutExtension(full);
+            bool playing = string.Equals(full, game, StringComparison.OrdinalIgnoreCase);
+            if (!playing && percent > (best?.Percent ?? 1)) best = new(name, percent);
+            apps[id] = new(id, created, name, playing, null, read, write);
         }
+        if (now - last >= .25 && now - last <= maxInterval)
+            Activity = ProcessActivity.Build(last, apps, engines, diskAvailable, latency);
+        gameInstances.RemoveWhere(k => !current.ContainsKey(k));
+        previousDisk = disk;
         previous = current; last = now;
         return best;
     }
@@ -66,16 +108,21 @@ public static class FrameAnalysis
         return spikes.OrderByDescending(s => s.Duration).Take(100).ToArray();
     }
 
-    public static SpikeReport Explain(Benchmark run, Capture? capture)
+    internal static double? Offset(Benchmark run, Capture? capture, out string sync)
     {
         double? offset = null;
-        string sync = "Без синхронной записи датчиков. Оценка по интервалам кадров.";
+        sync = "Без синхронной записи датчиков. Оценка по интервалам кадров.";
         if (capture?.GameExe is string game && capture.Points.Length > 0 &&
             string.Equals(Path.GetFileName(game), Path.GetFileName(run.Game), StringComparison.OrdinalIgnoreCase))
         {
+            if (run.ProcessId is int pid)
+            {
+                var games = capture.Points.SelectMany(p => p.Activity?.Rows ?? []).Where(r => r.Game).ToArray();
+                if (games.Length > 0 && !games.Any(g => g.Pid == pid)) return null;
+            }
             double length = capture.Points[^1].Seconds;
             double saved = (run.Saved - capture.Start).TotalSeconds;
-            if (run.FirstCounter is double counter && capture.CounterStart > 0 && saved >= 0 && saved <= length + 15 &&
+            if (run.Skipped == 0 && run.FirstCounter is double counter && capture.CounterStart > 0 && saved >= 0 && saved <= length + 15 &&
                 counter >= capture.CounterStart - 1 && counter + run.Seconds <= capture.CounterStart + length + 1)
             {
                 offset = counter - capture.CounterStart;
@@ -88,6 +135,12 @@ public static class FrameAnalysis
             }
         }
 
+        return offset;
+    }
+
+    public static SpikeReport Explain(Benchmark run, Capture? capture)
+    {
+        double? offset = Offset(run, capture, out var sync);
         string Describe(FrameSpike spike)
         {
             List<string> clues = [];
@@ -96,22 +149,30 @@ public static class FrameAnalysis
             if (offset.HasValue && capture != null)
             {
                 double t = offset.Value + spike.At;
-                var point = capture.Points.Where(x => x.Seconds >= t - .1 && x.Seconds <= t + 1.2).MinBy(x => Math.Abs(x.Seconds - t - .45));
+                var point = capture.Points.FirstOrDefault(x => x.Seconds >= t && x.Seconds - t <= 1.2);
                 if (point != null)
                 {
+                    if (run.Skipped == 0 && point.Activity is { } activity && t >= activity.From)
+                    {
+                        var signals = activity.Clues(run.ProcessId).ToArray();
+                        if (signals.Length != 0)
+                            clues.Add($"Замер {activity.From:F1}–{point.Seconds:F1} с · " + string.Join(". ", signals));
+                    }
                     if (!point.Ac) clues.Add("питание от сети не подтверждено");
                     if (point.Gpu is { Used: double used, Total: double total } && total > 0 && used >= .93 * total)
                         clues.Add($"VRAM {100*used/total:F0}% — проверьте текстуры");
                     if (point.System.Ram >= 90) clues.Add($"ОЗУ {point.System.Ram:F0}% — проверьте расход памяти");
                     if (point.Leader is { Percent: >= 5 } other)
                         clues.Add($"{other.Name} занял {other.Percent:F1}% ЦП — повторите без фоновой задачи");
+                    if (point.System.Cpu < 85 && point.Cores.Count > 0 && point.Cores.MaxBy(x => x.Value) is { Value: >= 95 } core)
+                        clues.Add($"логический ЦП {core.Key} занят на {core.Value:F0}% при общей загрузке {point.System.Cpu:F0}%. Проверьте нагрузку на отдельный поток");
                     if (point.System.Cpu >= 85) clues.Add($"ЦП {point.System.Cpu:F0}% — проверьте нагрузку на процессор");
                     if (point.Gpu is { Load: >= 95 } g)
                     {
                         var earlier = capture.Points.Where(x => x.Seconds < t && x.Seconds > t - 12 && x.Gpu is { Load: >= 90, Clock: > 0 }).ToList();
                         if (earlier.Count >= 3 && g.Clock < earlier.Average(x => x.Gpu!.Clock!.Value) * .85)
                             clues.Add($"частота GPU упала до {g.Clock} МГц под нагрузкой — проверьте питание и охлаждение");
-                        else if (spike.Busy == null) clues.Add($"GPU {g.Load}% — проверьте эффекты и масштаб рендера");
+                        else if (spike.Busy == null && point.Activity?.Competitor == null) clues.Add($"GPU {g.Load}% — проверьте эффекты и масштаб рендера");
                     }
                 }
             }
@@ -122,6 +183,11 @@ public static class FrameAnalysis
         string summary = run.Spikes.Length > 0 ?
             $"Худший кадр {run.Spikes[0].Duration:F1} мс при медиане {run.MedianMs:F1} мс. Возможные причины требуют проверки." :
             $"Резких пиков не обнаружено. Медиана {run.MedianMs:F1} мс.";
+        if (offset.HasValue && capture != null)
+        {
+            foreach (var line in ResourceReport.Recurrence(capture, run, offset.Value))
+                summary += "\n" + line;
+        }
         return new(sync, summary, run.Spikes.Take(5).OrderBy(s => s.At).Select(Describe).ToArray());
     }
 

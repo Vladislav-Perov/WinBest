@@ -39,7 +39,7 @@ public partial class MainWindow
         name.FontFamily = (System.Windows.Media.FontFamily)FindResource("Display");
         launch.Children.Add(name);
         string info = active ? playing != null ? GameName(playing) : "Общий профиль" :
-            prefs.Games.Count == 0 ? "Один профиль для всех игр" :
+            prefs.Games.Count == 0 ? "Ручной запуск применяет общий профиль" :
             $"Игр в библиотеке — {prefs.Games.Count}     ·     С исключениями — {prefs.Profiles.Count}";
         launch.Children.Add(LabelText(info, 15, "Sub"));
         var manual = CommandButton(active ? "Завершить профиль" : "Включить вручную", active ? "\uE71A" : "\uE768",
@@ -112,18 +112,19 @@ public partial class MainWindow
     void LaunchGame(string path)
     {
         if (Pending || !File.Exists(path)) return;
-        if (prefs.Steam.TryGetValue(path, out var title))
+        if (prefs.Library.TryGetValue(path, out var title) && title.LaunchUri(path) is { } uri)
         {
-            Process.Start(new ProcessStartInfo($"steam://rungameid/{title.AppId}") { UseShellExecute = true })?.Dispose();
+            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
             return;
         }
-        if (string.Equals(path, detectedCyberpunk, StringComparison.OrdinalIgnoreCase))
+        if (title == null && string.Equals(path, detectedCyberpunk, StringComparison.OrdinalIgnoreCase))
         {
             Process.Start(new ProcessStartInfo("steam://rungameid/1091500") { UseShellExecute = true });
             return;
         }
         if (!prefs.Games.Contains(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
-        if (!Confirm($"Запустить игру из выбранного файла?\n\n{path}", "Запуск игры")) return;
+        string prompt = title?.Store == GameTitle.Gog ? "Запустить EXE напрямую без GOG GALAXY и параметров запуска?" : "Запустить игру из выбранного файла?";
+        if (!Confirm($"{prompt}\n\n{path}", "Запуск игры")) return;
         Process.Start(new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! })?.Dispose();
     }
 
